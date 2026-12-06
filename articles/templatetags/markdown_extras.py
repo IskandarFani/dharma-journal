@@ -1,5 +1,5 @@
 from collections import Counter
-from html import unescape
+from html import escape, unescape
 
 import markdown
 from django import template
@@ -18,7 +18,7 @@ def toc_sections(tokens):
 
 
 @register.simple_tag
-def article_markdown(text):
+def article_markdown(text, *, trusted_html=True):
     renderer = markdown.Markdown(
         extensions=[
             "markdown.extensions.extra",
@@ -28,7 +28,7 @@ def article_markdown(text):
         ],
         output_format="html5",
     )
-    html = renderer.convert(text)
+    html = renderer.convert(text if trusted_html else escape(text, quote=False))
     sections = list(toc_sections(renderer.toc_tokens))
     title_counts = Counter(section["title"].casefold() for section in sections)
     sections = [section for section in sections if title_counts[section["title"].casefold()] == 1]

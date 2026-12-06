@@ -36,7 +36,7 @@ def normalize_language(language):
 
 
 def make_article_card(article, language):
-    translation = article.get_translation(language)
+    translation = article.translations.filter(language=language, is_draft=False).first()
 
     if not translation:
         return None
@@ -77,7 +77,7 @@ def get_navigation_categories(language):
 
 def make_language_links_for_article(article, current_language):
     links = []
-    translations = {item.language: item for item in article.translations.all()}
+    translations = {item.language: item for item in article.translations.all() if not item.is_draft}
 
     for code, label in AVAILABLE_LANGUAGES:
         translation = translations.get(code)
@@ -129,7 +129,7 @@ def article_archive(request, language):
     query = request.GET.get("q", "")[:120].strip()
 
     translations = (
-        ArticleTranslation.objects.filter(language=language, article__status=Article.Status.PUBLISHED)
+        ArticleTranslation.objects.filter(language=language, is_draft=False, article__status=Article.Status.PUBLISHED)
         .select_related("article")
         .order_by("-article__published_at", "-article__created_at", "-article_id")
     )
@@ -179,6 +179,7 @@ def article_detail(request, language, slug):
         .prefetch_related("article__images"),
         language=language,
         slug=slug,
+        is_draft=False,
         article__status=Article.Status.PUBLISHED,
     )
 
@@ -210,6 +211,7 @@ def article_detail(request, language, slug):
     related_articles = (
         ArticleTranslation.objects.filter(
             language=language,
+            is_draft=False,
             article__status=Article.Status.PUBLISHED,
             article__category=article.category,
         )

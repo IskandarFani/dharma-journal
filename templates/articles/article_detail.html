@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load image_extras %}
 
 {% block title %}{{ translation.title }} | Sanghaya{% endblock %}
 
@@ -38,6 +39,11 @@
 
 {% block content %}
 <article class="mx-auto max-w-7xl min-w-0 px-4 pt-6 md:px-6 md:pt-10">
+    {% if is_editorial_preview %}
+        <p class="mb-5 border-b hairline pb-3 text-sm font-medium text-amber-900">
+            {% if language == "ru" %}Предпросмотр{% elif language == "lt" %}Peržiūra{% else %}Preview{% endif %}
+        </p>
+    {% endif %}
     <header class="border-b hairline pb-6 md:pb-8">
         <div class="grid min-w-0 gap-5 {% if gallery_images %}lg:grid-cols-[minmax(0,0.9fr)_minmax(0,0.72fr)] lg:items-center lg:gap-10{% else %}mx-auto max-w-3xl{% endif %}">
             <div class="min-w-0">
@@ -80,9 +86,9 @@
                 <figure class="article-gallery min-w-0" data-article-gallery>
                     <div class="article-gallery-stage" data-gallery-stage>
                         {% for gallery_image in gallery_images %}
-                            <div data-gallery-slide data-caption="{{ gallery_image.caption }}" {% if not forloop.first %}hidden{% endif %}>
+                            <div data-gallery-slide data-caption="{{ gallery_image.caption }}" data-original="{{ gallery_image.url }}" {% if not forloop.first %}hidden{% endif %}>
                                 <img
-                                    {% if forloop.first %}src{% else %}data-src{% endif %}="{{ gallery_image.url }}"
+                                    {% if forloop.first %}src{% else %}data-src{% endif %}="{% if gallery_image.image %}{{ gallery_image.image|thumbnail:720 }}{% else %}{{ gallery_image.url }}{% endif %}"
                                     alt="{{ gallery_image.alt }}"
                                     decoding="async"
                                     draggable="false"
@@ -543,7 +549,7 @@
     }
 </style>
 
-<script>
+<script{% if preview_nonce %} nonce="{{ preview_nonce }}"{% endif %}>
     const articleMenu = document.querySelector(".article-menu");
     if (articleMenu) {
         document.addEventListener("click", (event) => {
@@ -583,7 +589,7 @@
                 caption.hidden = !slide.dataset.caption;
             });
             if (dialog.open) {
-                expanded.src = image.src;
+                expanded.src = slide.dataset.original;
                 expanded.alt = image.alt;
             }
         }

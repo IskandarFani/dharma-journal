@@ -1,7 +1,13 @@
 from django import template
+from articles.thumbnails import thumbnail_url
 
 
 register = template.Library()
+
+
+@register.filter
+def thumbnail(image, width):
+    return thumbnail_url(image, int(width))
 
 
 @register.filter

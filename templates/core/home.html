@@ -13,13 +13,13 @@
                     >
                         {% if featured_card.article.cover_image %}
                             <img
-                                src="{{ featured_card.article.cover_image.url }}"
+                                src="{{ featured_card.article.cover_image|thumbnail:800 }}"
                                 alt="{{ featured_card.translation.title }}"
                                 class="aspect-[16/10] w-full {{ featured_card.article.cover_image|image_fit:1.6 }} transition duration-700 ease-out group-hover:scale-[1.025] group-hover:opacity-90"
                             >
                         {% elif featured_card.article.category.cover_image %}
                             <img
-                                src="{{ featured_card.article.category.cover_image.url }}"
+                                src="{{ featured_card.article.category.cover_image|thumbnail:800 }}"
                                 alt="{{ featured_card.translation.title }}"
                                 class="aspect-[16/10] w-full {{ featured_card.article.category.cover_image|image_fit:1.6 }} transition duration-700 ease-out group-hover:scale-[1.025] group-hover:opacity-90"
                             >
@@ -92,13 +92,15 @@
                     >
                         {% if card.article.cover_image %}
                             <img
-                                src="{{ card.article.cover_image.url }}"
+                                src="{{ card.article.cover_image|thumbnail:400 }}"
+                                loading="lazy" decoding="async"
                                 alt="{{ card.translation.title }}"
                                 class="aspect-[16/7] w-full {{ card.article.cover_image|image_fit:1.333 }} transition duration-500 group-hover:scale-[1.03] md:aspect-[4/3] xl:h-full xl:aspect-auto"
                             >
                         {% elif card.article.category.cover_image %}
                             <img
-                                src="{{ card.article.category.cover_image.url }}"
+                                src="{{ card.article.category.cover_image|thumbnail:400 }}"
+                                loading="lazy" decoding="async"
                                 alt="{{ card.translation.title }}"
                                 class="aspect-[16/7] w-full {{ card.article.category.cover_image|image_fit:1.333 }} transition duration-500 group-hover:scale-[1.03] md:aspect-[4/3] xl:h-full xl:aspect-auto"
                             >

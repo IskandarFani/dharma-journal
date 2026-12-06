@@ -80,7 +80,7 @@ def make_language_links_for_issue(issue, current_language):
 
 
 def make_article_card(article, language):
-    translation = article.get_translation(language)
+    translation = article.translations.filter(language=language, is_draft=False).first()
 
     if not translation:
         return None
@@ -157,7 +157,7 @@ def home(request, language="ru"):
     language = normalize_language(language)
 
     articles = (
-        Article.objects.filter(status=Article.Status.PUBLISHED, translations__language=language)
+        Article.objects.filter(status=Article.Status.PUBLISHED, translations__language=language, translations__is_draft=False)
         .select_related("category", "author", "issue")
         .prefetch_related("translations", "category__translations")
     )

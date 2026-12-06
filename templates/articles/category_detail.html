@@ -41,13 +41,15 @@
                 <a href="{% url 'article_detail' language card.translation.slug %}" class="mb-5 block overflow-hidden rounded-sm {{ card.article.cover_image|default:card.article.category.cover_image|image_frame:1.6 }}">
                     {% if card.article.cover_image %}
                         <img
-                            src="{{ card.article.cover_image.url }}"
+                            src="{{ card.article.cover_image|thumbnail:640 }}"
+                            loading="lazy" decoding="async"
                             alt="{{ card.translation.title }}"
                             class="aspect-[16/10] w-full {{ card.article.cover_image|image_fit:1.6 }} transition duration-500 hover:scale-[1.025]"
                         >
                     {% elif card.article.category.cover_image %}
                         <img
-                            src="{{ card.article.category.cover_image.url }}"
+                            src="{{ card.article.category.cover_image|thumbnail:640 }}"
+                            loading="lazy" decoding="async"
                             alt="{{ card.translation.title }}"
                             class="aspect-[16/10] w-full {{ card.article.category.cover_image|image_fit:1.6 }} transition duration-500 hover:scale-[1.025]"
                         >

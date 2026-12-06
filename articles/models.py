@@ -219,6 +219,7 @@ class ArticleTranslation(models.Model):
 
     seo_title = models.CharField("SEO title", max_length=250, blank=True)
     seo_description = models.TextField("SEO description", blank=True)
+    is_draft = models.BooleanField("Translation draft", default=False)
 
     class Meta:
         unique_together = [

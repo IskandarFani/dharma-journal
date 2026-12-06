@@ -15,7 +15,7 @@ SITE_ORIGIN = "https://sanghaya.art"
 def robots_txt(request):
     sitemap = SITE_ORIGIN + reverse("sitemap")
     return HttpResponse(
-        f"User-agent: *\nDisallow: /admin/\nSitemap: {sitemap}\n",
+        f"User-agent: *\nDisallow: /admin/\nDisallow: /preview/\nSitemap: {sitemap}\n",
         content_type="text/plain; charset=utf-8",
     )
 
@@ -30,7 +30,7 @@ def sitemap_xml(request):
             ElementTree.SubElement(entry, "loc").text = SITE_ORIGIN + reverse(route, args=[code])
 
     for route, translations in (
-        ("article_detail", ArticleTranslation.objects.filter(article__status=Article.Status.PUBLISHED)),
+        ("article_detail", ArticleTranslation.objects.filter(article__status=Article.Status.PUBLISHED, is_draft=False)),
         ("category_detail", CategoryTranslation.objects.filter(category__is_active=True)),
         ("issue_detail", IssueTranslation.objects.all()),
     ):

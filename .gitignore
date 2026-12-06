@@ -9,6 +9,7 @@ db.sqlite3
 .env
 .env.*
 .editorial_bot_sessions.json
+.editorial_previews/
 
 staticfiles/
 media/

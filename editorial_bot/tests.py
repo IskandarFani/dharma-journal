@@ -1,8 +1,10 @@
 import io
+from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock
 from urllib.error import URLError
+from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.test import TestCase
@@ -11,6 +13,7 @@ from PIL import Image
 
 from articles.models import Article, ArticleImage, ArticleTranslation, Category
 from editorial_bot.management.commands.run_editor_bot import EditorBot, Session, extract_labeled_fields
+from editorial_bot.models import EditorialPreview
 
 
 class ArticleEditingTests(TestCase):
@@ -169,3 +172,83 @@ class ArticleEditingTests(TestCase):
         self.assertEqual(self.article.author.name, "Dzeinara Arktur")
         self.assertEqual(list(self.article.images.values_list("pk", flat=True)), [second.pk, first.pk])
         self.assertFalse(self.article.images.filter(pk=third.pk).exists())
+
+    def test_translation_draft_is_private_until_published(self):
+        self.article.status = Article.Status.PUBLISHED
+        self.article.save()
+        self.send(f"открой {self.article.pk}")
+        self.send("добавь литовскую версию")
+        self.send("Dėmesys")
+        self.send("Pirma pastraipa.")
+        self.send("Antra pastraipa.")
+        self.send("сохрани черновик")
+        item = self.article.translations.get(language="lt")
+        address = f"/lt/articles/{item.slug}/"
+        self.assertTrue(item.is_draft)
+        self.assertEqual(item.body, "Pirma pastraipa.\n\nAntra pastraipa.")
+        self.assertEqual(self.client.get(address).status_code, 404)
+        self.assertNotContains(self.client.get("/sitemap.xml"), address)
+        self.assertNotContains(self.client.get("/lt/articles/"), address)
+        self.assertNotContains(self.client.get("/ru/articles/sumi-e/"), address)
+        self.send("черновики")
+        self.assertIn("Dėmesys", self.client_api.send_message.call_args.args[1])
+        self.send("опубликуй")
+        item.refresh_from_db()
+        self.assertFalse(item.is_draft, self.client_api.send_message.call_args.args[1])
+        self.assertContains(self.client.get(address), "Antra pastraipa.")
+        self.assertContains(self.client.get("/ru/articles/sumi-e/"), address)
+        self.assertEqual(Article.objects.count(), 1)
+        self.send("вернуть как было")
+        self.send("да")
+        self.assertEqual(self.client.get(address).status_code, 404)
+        self.assertEqual(self.client.get("/ru/articles/sumi-e/").status_code, 200)
+
+    def test_preview_of_unsaved_text_and_photos_expires(self):
+        with TemporaryDirectory(dir=settings.BASE_DIR) as directory, self.settings(BASE_DIR=directory):
+            self.bot.set_session(7, Session(mode="draft", data={
+                "title": "Private title", "body": "Private **body**.\n\n<script>private()</script>",
+                "category_id": self.article.category_id, "language": "ru",
+                "photos": [{"file_id": "photo-id"}], "cover_index": 0,
+            }))
+            image = io.BytesIO()
+            Image.new("RGB", (10, 10), "blue").save(image, "PNG")
+            self.client_api.get_file.return_value = {"file_path": "photo.png"}
+            self.client_api.download_file.return_value = image.getvalue()
+            self.send("посмотреть статью")
+            link = self.client_api.send_message.call_args.args[1].splitlines()[-1]
+            path = urlsplit(link).path
+            response = self.client.get(path)
+            self.assertContains(response, "Private <strong>body</strong>.")
+            self.assertNotContains(response, "<script>private()")
+            self.assertNotContains(response, "photo-id")
+            self.assertEqual(response["X-Robots-Tag"], "noindex, nofollow")
+            self.assertIn("no-store", response["Cache-Control"])
+            self.assertEqual(self.client.get(f"{path}photo/0/")["Content-Type"], "image/webp")
+            self.assertEqual(ArticleTranslation.objects.count(), 1)
+            EditorialPreview.objects.update(expires_at=timezone.now() - timedelta(seconds=1))
+            self.assertEqual(self.client.get(path).status_code, 404)
+            self.assertEqual(self.client.get(f"{path}photo/0/").status_code, 404)
+
+    def test_undo_restores_text_and_cover_after_confirmation(self):
+        with TemporaryDirectory(dir=settings.BASE_DIR) as directory, self.settings(MEDIA_ROOT=directory):
+            for index in (1, 2):
+                path = Path(directory) / f"{index}.png"
+                Image.new("RGB", (8, 8)).save(path)
+                ArticleImage.objects.create(article=self.article, image=path.name, order=index)
+            self.article.cover_image = "1.png"
+            self.article.save()
+            self.send(f"открой {self.article.pk}")
+            self.send("заголовок: Новое название")
+            self.send("поставь второе фото на обложку")
+            self.send("убери первое фото")
+            self.send("сохрани правки")
+            self.send("сохрани правки")
+            self.send("вернуть как было")
+            self.article.refresh_from_db()
+            self.assertEqual(self.article.cover_image.name, "2.png")
+            self.send("да")
+            self.original.refresh_from_db()
+            self.article.refresh_from_db()
+            self.assertEqual(self.article.cover_image.name, "1.png")
+            self.assertEqual(self.original.title, "Суми-э")
+            self.assertEqual(self.article.images.count(), 2)
