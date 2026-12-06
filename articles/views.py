@@ -144,24 +144,14 @@ def article_detail(request, language, slug):
         )
 
     related_articles = (
-        Article.objects.filter(
-            status=Article.Status.PUBLISHED,
-            category=article.category,
+        ArticleTranslation.objects.filter(
+            language=language,
+            article__status=Article.Status.PUBLISHED,
+            article__category=article.category,
         )
-        .exclude(id=article.id)
-        .select_related("category", "author")
-        .prefetch_related("translations", "category__translations")[:3]
+        .exclude(article_id=article.id)
+        .order_by("-article__published_at", "-article__created_at", "-article_id")[:3]
     )
-
-    related_cards = []
-
-    for related_article in related_articles:
-        card = make_article_card(related_article, language)
-
-        if not card:
-            continue
-
-        related_cards.append(card)
 
     context = {
         "language": language,
@@ -174,7 +164,7 @@ def article_detail(request, language, slug):
         "translation": translation,
         "category_translation": category_translation,
         "gallery_images": gallery_images,
-        "related_cards": related_cards,
+        "related_articles": related_articles,
     }
 
     return render(request, "articles/article_detail.html", context)

@@ -4,10 +4,44 @@
 
 {% block title %}{{ translation.title }} | Sanghaya{% endblock %}
 
+{% block site_header %}
+<header class="border-b hairline">
+    <div class="article-masthead mx-auto max-w-7xl px-4 md:px-6">
+        <a href="{% url 'home' language %}" class="article-masthead-brand serif">Sanghaya</a>
+
+        <div class="article-masthead-tools">
+            <nav class="article-languages" aria-label="{{ ui.language }}">
+                {% for item in language_links %}
+                    <a href="{{ item.url }}" hreflang="{{ item.code }}"{% if item.is_current %} aria-current="page"{% endif %}>
+                        {{ item.label }}
+                    </a>
+                {% endfor %}
+            </nav>
+
+            <details class="article-menu">
+                <summary>
+                    {{ ui.menu }}
+                    <span class="article-chevron" aria-hidden="true"></span>
+                </summary>
+                <nav aria-label="{{ ui.menu }}">
+                    {% for item in navigation_categories %}
+                        <a href="{% url 'category_detail' language item.translation.slug %}">
+                            {{ item.translation.title }}
+                        </a>
+                    {% endfor %}
+                    <a href="{% url 'about' language %}">{{ ui.about }}</a>
+                </nav>
+            </details>
+        </div>
+    </div>
+</header>
+{% endblock %}
+
 {% block content %}
-<article class="mx-auto max-w-7xl min-w-0 px-4 py-10 md:px-6 md:py-12">
-    <header class="border-b hairline pb-8">
-        <div class="grid min-w-0 gap-8 lg:grid-cols-[minmax(0,0.9fr)_minmax(420px,0.72fr)] lg:items-end">
+{% article_markdown translation.body as rendered_article %}
+<article class="mx-auto max-w-7xl min-w-0 px-4 pt-6 md:px-6 md:pt-10">
+    <header class="border-b hairline pb-6 md:pb-8">
+        <div class="grid min-w-0 gap-5 {% if gallery_images %}lg:grid-cols-[minmax(0,0.9fr)_minmax(0,0.72fr)] lg:items-center lg:gap-10{% else %}mx-auto max-w-3xl{% endif %}">
             <div class="min-w-0">
                 {% if category_translation %}
                     <a
@@ -18,17 +52,17 @@
                     </a>
                 {% endif %}
 
-                <h1 class="serif mobile-title-balance mt-5 max-w-4xl break-words text-5xl font-normal leading-[1.02] tracking-tight text-stone-950 md:text-6xl xl:text-[4.75rem]">
+                <h1 class="article-title serif mt-3 max-w-4xl font-normal text-stone-950">
                     {{ translation.title }}
                 </h1>
 
                 {% if translation.subtitle %}
-                    <p class="mt-6 max-w-3xl text-lg leading-8 text-stone-700 md:text-xl">
+                    <p class="mt-4 max-w-3xl text-lg leading-7 text-stone-700 md:text-xl">
                         {{ translation.subtitle }}
                     </p>
                 {% endif %}
 
-                <div class="mt-8 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs uppercase tracking-[0.22em] text-stone-500">
+                <div class="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-stone-600 md:mt-6">
                     {% if article.author %}
                         <span>{{ ui.author }}: {{ article.author.name }}</span>
                     {% else %}
@@ -45,7 +79,7 @@
             </div>
 
             {% if gallery_images %}
-                <figure class="article-gallery min-w-0 lg:self-stretch" data-article-gallery>
+                <figure class="article-gallery min-w-0" data-article-gallery>
                     <div class="article-gallery-track">
                         {% for gallery_image in gallery_images %}
                             <div
@@ -96,53 +130,215 @@
         </div>
     </header>
 
-    <div class="mt-10 grid min-w-0 gap-10 {% if related_cards %}lg:grid-cols-[minmax(0,1fr)_280px]{% endif %}">
-        <main class="min-w-0">
-            <section class="article-body serif max-w-3xl text-lg leading-8 text-stone-800 md:text-xl md:leading-9">
-                {{ translation.body|markdown }}
-            </section>
-        </main>
-
-        {% if related_cards %}
-            <aside class="border-t hairline pt-6 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
-                <div class="sticky top-6">
-                    <h3 class="editorial-kicker text-stone-500">
-                        {{ ui.related }}
-                    </h3>
-
-                    <div class="mt-6 space-y-6">
-                        {% for card in related_cards %}
-                            <article class="article-card border-b hairline pb-6">
-                                {% if card.category_translation %}
-                                    <div class="editorial-kicker text-amber-800">
-                                        {{ card.category_translation.title }}
-                                    </div>
-                                {% endif %}
-
-                                <h4 class="serif mt-2 text-xl leading-snug text-stone-950">
-                                    <a
-                                        href="{% url 'article_detail' language card.translation.slug %}"
-                                        class="hover:text-amber-900"
-                                    >
-                                        {{ card.translation.title }}
-                                    </a>
-                                </h4>
-
-                                {% if card.translation.excerpt %}
-                                    <p class="mt-3 clamp-4 text-sm leading-6 text-stone-600">
-                                        {{ card.translation.excerpt }}
-                                    </p>
-                                {% endif %}
-                            </article>
+    <div class="mx-auto mt-6 min-w-0 max-w-3xl md:mt-8">
+        {% if rendered_article.sections %}
+            <details class="article-contents">
+                <summary>
+                    {{ ui.article_contents }}
+                    <span class="article-chevron" aria-hidden="true"></span>
+                </summary>
+                <nav aria-label="{{ ui.article_contents }}">
+                    <ul>
+                        {% for section in rendered_article.sections %}
+                            <li><a href="#{{ section.id|urlencode:'' }}">{{ section.title }}</a></li>
                         {% endfor %}
-                    </div>
-                </div>
-            </aside>
+                    </ul>
+                </nav>
+            </details>
         {% endif %}
+
+        <div class="article-body serif text-lg leading-8 text-stone-800 md:text-xl md:leading-9">
+            {{ rendered_article.html }}
+        </div>
     </div>
+
+    {% if related_articles %}
+        <aside class="mx-auto mt-12 max-w-3xl border-t hairline pt-6" aria-labelledby="related-articles-title">
+            <h2 id="related-articles-title" class="serif text-2xl text-stone-950">{{ ui.related }}</h2>
+            <ul class="mt-3 divide-y divide-stone-300">
+                {% for related in related_articles %}
+                    <li>
+                        <a href="{% url 'article_detail' language related.slug %}" class="group block py-3">
+                            <span class="serif text-xl leading-snug text-stone-950 group-hover:text-amber-900">
+                                {{ related.title }}
+                            </span>
+                            {% if related.excerpt %}
+                                <span class="mt-1 clamp-4 text-sm leading-6 text-stone-600">{{ related.excerpt }}</span>
+                            {% endif %}
+                        </a>
+                    </li>
+                {% endfor %}
+            </ul>
+        </aside>
+    {% endif %}
 </article>
 
 <style>
+    .article-masthead {
+        display: flex;
+        min-height: 4rem;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        column-gap: 0.5rem;
+    }
+
+    .article-masthead-brand {
+        font-size: 1.65rem;
+        line-height: 1.2;
+        color: #1c1917;
+    }
+
+    .article-masthead-tools,
+    .article-languages {
+        display: flex;
+        align-items: center;
+    }
+
+    .article-masthead-tools {
+        gap: 0.6rem;
+        color: #57534e;
+    }
+
+    .article-languages a {
+        display: grid;
+        min-width: 1.8rem;
+        min-height: 2.75rem;
+        place-items: center;
+        font-size: 0.75rem;
+    }
+
+    .article-languages a[aria-current="page"] {
+        color: #1c1917;
+        text-decoration: underline;
+        text-underline-offset: 0.3em;
+    }
+
+    .article-menu {
+        position: relative;
+    }
+
+    .article-menu summary,
+    .article-contents summary {
+        display: flex;
+        min-height: 2.75rem;
+        align-items: center;
+        gap: 0.6rem;
+        cursor: pointer;
+    }
+
+    .article-menu summary {
+        font-size: 0.875rem;
+    }
+
+    .article-menu nav {
+        position: absolute;
+        top: 100%;
+        right: 0;
+        z-index: 10;
+        display: grid;
+        width: min(14rem, calc(100vw - 2rem));
+        padding: 0.375rem;
+        border: 1px solid #c8beb0;
+        border-radius: 0.25rem;
+        background: #f6f0e6;
+        box-shadow: 0 0.375rem 1.25rem rgba(28, 25, 23, 0.1);
+    }
+
+    .article-menu nav a {
+        display: grid;
+        min-height: 2.75rem;
+        align-items: center;
+        padding: 0.45rem 0.65rem;
+        font-size: 0.875rem;
+        overflow-wrap: anywhere;
+    }
+
+    .article-menu nav a:hover {
+        background: #ece3d6;
+        color: #292524;
+    }
+
+    .article-chevron {
+        width: 0.45rem;
+        height: 0.45rem;
+        flex: 0 0 auto;
+        margin-right: 0.15rem;
+        border: solid currentColor;
+        border-width: 0 1.5px 1.5px 0;
+        transform: translateY(-0.12rem) rotate(45deg);
+    }
+
+    details[open] > summary .article-chevron {
+        transform: translateY(0.1rem) rotate(225deg);
+    }
+
+    .article-title {
+        font-size: 2.125rem;
+        line-height: 1.08;
+        overflow-wrap: anywhere;
+    }
+
+    .article-contents {
+        margin-bottom: 1.5rem;
+        border-block: 1px solid #c8beb0;
+    }
+
+    .article-contents summary {
+        justify-content: space-between;
+        font-weight: 600;
+        color: #78350f;
+    }
+
+    .article-contents ul {
+        display: grid;
+        padding: 0 0 0.65rem;
+    }
+
+    .article-contents a {
+        display: flex;
+        min-height: 2.75rem;
+        align-items: center;
+        padding: 0.2rem 0;
+        line-height: 1.35;
+        text-decoration: underline;
+        text-underline-offset: 0.2em;
+        overflow-wrap: anywhere;
+    }
+
+    .article-contents a:hover {
+        color: #92400e;
+    }
+
+    .article-body [id] {
+        scroll-margin-top: 1.25rem;
+    }
+
+    @media (min-width: 768px) {
+        .article-masthead-brand {
+            font-size: 2rem;
+        }
+
+        .article-masthead-tools {
+            gap: 1rem;
+        }
+
+        .article-title {
+            font-size: 2.9rem;
+        }
+
+        .article-contents ul {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            column-gap: 1.25rem;
+        }
+    }
+
+    @media (min-width: 1024px) {
+        .article-title {
+            font-size: 3.5rem;
+        }
+    }
+
     .article-body h2 {
         margin-top: 2.5rem;
         margin-bottom: 1rem;
@@ -331,6 +527,19 @@
 </style>
 
 <script>
+    const articleMenu = document.querySelector(".article-menu");
+    if (articleMenu) {
+        document.addEventListener("click", (event) => {
+            if (!articleMenu.contains(event.target)) articleMenu.open = false;
+        });
+        articleMenu.addEventListener("keydown", (event) => {
+            if (event.key === "Escape" && articleMenu.open) {
+                articleMenu.open = false;
+                articleMenu.querySelector("summary").focus();
+            }
+        });
+    }
+
     document.querySelectorAll("[data-article-gallery]").forEach((gallery) => {
         const slides = Array.from(gallery.querySelectorAll("[data-gallery-slide]"));
         const dots = Array.from(gallery.querySelectorAll("[data-gallery-dot]"));

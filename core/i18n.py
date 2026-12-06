@@ -38,6 +38,8 @@ UI_TEXT = {
         "subscribe_error": "Проверьте email и попробуйте ещё раз.",
 
         "related": "Похожие материалы",
+        "language": "Язык",
+        "article_contents": "Оглавление",
         "no_related": "Похожие материалы пока не добавлены.",
         "no_published": "В этой рубрике пока нет опубликованных материалов.",
 
@@ -83,6 +85,8 @@ UI_TEXT = {
         "subscribe_error": "Please check your email and try again.",
 
         "related": "Related articles",
+        "language": "Language",
+        "article_contents": "Contents",
         "no_related": "No related articles yet.",
         "no_published": "There are no published articles in this category yet.",
 
@@ -128,6 +132,8 @@ UI_TEXT = {
         "subscribe_error": "Patikrinkite el. paštą ir bandykite dar kartą.",
 
         "related": "Susiję tekstai",
+        "language": "Kalba",
+        "article_contents": "Turinys",
         "no_related": "Susijusių tekstų kol kas nėra.",
         "no_published": "Šioje rubrikoje kol kas nėra paskelbtų tekstų.",
 
