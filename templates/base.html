@@ -13,6 +13,9 @@
     {% if article_preview %}
         <link rel="canonical" href="{{ article_preview.url }}">
     {% endif %}
+    {% for alternate in seo_alternates %}
+        <link rel="alternate" hreflang="{{ alternate.code }}" href="{{ alternate.url }}">
+    {% endfor %}
     {% with image=article_preview.image|default:"https://sanghaya.art/static/core/sanghaya-preview.jpg" %}
     {% with description=article_preview.description|default:ui.site_subtitle title=article_preview.title|default:"Sanghaya" %}
         <meta name="description" content="{{ description }}">

@@ -71,9 +71,10 @@ def get_navigation_categories(language):
 
 def make_language_links_for_article(article, current_language):
     links = []
+    translations = {item.language: item for item in article.translations.all()}
 
     for code, label in AVAILABLE_LANGUAGES:
-        translation = article.get_translation(code)
+        translation = translations.get(code)
 
         if translation:
             url = reverse("article_detail", args=[code, translation.slug])
@@ -86,6 +87,7 @@ def make_language_links_for_article(article, current_language):
                 "label": label,
                 "url": url,
                 "is_current": code == current_language,
+                "has_translation": bool(translation),
             }
         )
 
@@ -219,11 +221,16 @@ def article_detail(request, language, slug):
     description_text = unescape(strip_tags(preview_description or rendered_article["html"]))
     preview_description = Truncator(" ".join(description_text.split())).chars(180)
     canonical_url = urljoin("https://sanghaya.art/", reverse("article_detail", args=[language, translation.slug]))
+    language_links = make_language_links_for_article(article, language)
 
     context = {
         "language": language,
         "available_languages": AVAILABLE_LANGUAGES,
-        "language_links": make_language_links_for_article(article, language),
+        "language_links": language_links,
+        "seo_alternates": [
+            {"code": item["code"], "url": urljoin(canonical_url, item["url"])}
+            for item in language_links if item["has_translation"]
+        ],
         "navigation_categories": get_navigation_categories(language),
         "ui": ui,
 

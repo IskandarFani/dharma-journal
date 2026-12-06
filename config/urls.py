@@ -4,6 +4,7 @@ from django.contrib import admin
 from django.urls import path
 
 from articles.views import article_archive, article_detail, category_detail
+from core.discovery import robots_txt, sitemap_xml
 from core.views import about, home, issue_detail, subscribe
 
 
@@ -14,6 +15,8 @@ admin.site.index_title = "Editorial dashboard"
 
 urlpatterns = [
     path("admin/", admin.site.urls),
+    path("robots.txt", robots_txt, name="robots"),
+    path("sitemap.xml", sitemap_xml, name="sitemap"),
     path("", home, {"language": "ru"}, name="home_default"),
     path("<str:language>/", home, name="home"),
     path("<str:language>/about/", about, name="about"),

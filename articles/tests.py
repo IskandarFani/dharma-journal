@@ -1,3 +1,5 @@
+from xml.etree import ElementTree
+
 from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 
@@ -10,18 +12,24 @@ class ArticleContentsTests(SimpleTestCase):
         title = "\u012e\u017eadas"
         result = article_markdown(
             f"# Article title\n\n## **{title}**\n\n## {title}\n\n"
-            "## \n\n### Wisdom & compassion"
+            "## \n\n### Wisdom & compassion\n\n## Practice\n\n## Sources"
         )
 
         sections = result["sections"]
         self.assertEqual(
             [section["title"] for section in sections],
-            [title, title, "Wisdom & compassion"],
+            ["Wisdom & compassion", "Practice", "Sources"],
         )
         ids = [section["id"] for section in sections]
         self.assertEqual(len(set(ids)), 3)
+        self.assertIn('id="įžadas_1"', result["html"])
         for section_id in ids:
             self.assertIn(f'id="{section_id}"', result["html"])
+
+    def test_interview_speaker_labels_do_not_create_contents(self):
+        result = article_markdown(("## Jacob\n\nQuestion.\n\n## Teacher\n\nAnswer.\n\n") * 4)
+        self.assertEqual(result["sections"], [])
+        self.assertEqual(result["html"].count(">Jacob</h2>"), 4)
 
     def test_short_article_has_no_contents(self):
         result = article_markdown("## One\n\nFirst.\n\n### Two\n\nSecond.")
@@ -90,3 +98,26 @@ class PublicArticlesTests(TestCase):
 
         self.assertContains(response, '<meta property="og:description" content="Article summary">')
         self.assertContains(response, '<meta property="og:image" content="https://sanghaya.art/static/core/sanghaya-preview.jpg">')
+
+
+    def test_discovery_uses_published_localized_urls(self):
+        ru = self.create_article("example", "Example")
+        ArticleTranslation.objects.create(
+            article=ru.article, language="lt", slug="pavyzdys", title="Pavyzdys", body="Example.",
+        )
+        self.create_article("hidden", "Hidden", status=Article.Status.DRAFT)
+
+        article = self.client.get(reverse("article_detail", args=["ru", "example"]))
+        self.assertContains(article, '<link rel="alternate" hreflang="lt" href="https://sanghaya.art/lt/articles/pavyzdys/">')
+        self.assertNotContains(article, '<link rel="alternate" hreflang="en"')
+        robots = self.client.get("/robots.txt")
+        self.assertContains(robots, "Sitemap: https://sanghaya.art/sitemap.xml")
+        self.assertTrue(robots["Content-Type"].startswith("text/plain"))
+
+        sitemap = self.client.get("/sitemap.xml")
+        self.assertTrue(sitemap["Content-Type"].startswith("application/xml"))
+        root = ElementTree.fromstring(sitemap.content)
+        urls = {item.text for item in root.findall(".//{*}loc")}
+        self.assertIn("https://sanghaya.art/ru/articles/example/", urls)
+        self.assertIn("https://sanghaya.art/lt/articles/pavyzdys/", urls)
+        self.assertNotIn("https://sanghaya.art/ru/articles/hidden/", urls)

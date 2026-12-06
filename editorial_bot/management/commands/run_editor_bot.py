@@ -6,6 +6,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.core.files.base import ContentFile
@@ -28,6 +29,13 @@ LANGUAGE_LABELS = {
     "ru": "Russian",
     "en": "English",
     "lt": "Lithuanian",
+}
+
+EDIT_FIELDS = {
+    "title": ("заголовок", "Пришлите новый заголовок.", 250),
+    "subtitle": ("подзаголовок", "Пришлите новый подзаголовок.", 300),
+    "excerpt": ("анонс", "Пришлите новый анонс.", None),
+    "body": ("текст", "Пришлите новый текст. Продолжение можно добавить фразой «добавь к тексту: …».", None),
 }
 
 CYRILLIC_MAP = {
@@ -280,17 +288,17 @@ def extract_labeled_fields(text):
         "body": r"(?:текст|статья|body)",
     }
     label_pattern = "|".join(f"(?P<{name}>{pattern})" for name, pattern in labels.items())
-    pattern = re.compile(rf"^\s*(?:{label_pattern})\s*[:\-]\s*(.*)$", re.IGNORECASE | re.MULTILINE)
+    pattern = re.compile(rf"^[ \t]*(?:{label_pattern})[ \t]*[:\-][ \t]*(.*)$", re.IGNORECASE | re.MULTILINE)
     matches = list(pattern.finditer(text))
 
     for index, match in enumerate(matches):
         field_name = next(name for name in labels if match.group(name) is not None)
-        value_start = match.start(7) if False else match.end()
-        value = match.group(match.lastindex).strip()
+        value = match.group(match.lastindex)
 
         if field_name == "body":
             next_start = matches[index + 1].start() if index + 1 < len(matches) else len(text)
-            value = text[match.end() : next_start].strip() or value
+            value += text[match.end():next_start]
+        value = value.strip()
 
         if value:
             fields[field_name] = value
@@ -366,12 +374,13 @@ class EditorBot:
             str(user_id): {"mode": session.mode, "waiting_for": session.waiting_for, "data": session.data}
             for user_id, session in self.sessions.items()
         }
-        self.session_path().write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+        path = self.session_path()
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary.replace(path)
 
     def session(self, user_id):
-        session = self.sessions.setdefault(user_id, Session())
-        self.save_sessions()
-        return session
+        return self.sessions.setdefault(user_id, Session())
 
     def set_session(self, user_id, session):
         self.sessions[user_id] = session
@@ -399,19 +408,20 @@ class EditorBot:
 
         user_id = message["from"]["id"]
         chat_id = message["chat"]["id"]
+        if message["chat"].get("type") != "private":
+            return
         if not self.is_allowed(user_id):
             self.client.send_message(chat_id, "Доступ закрыт.")
             return
 
         text = message.get("text", "").strip()
         if text.startswith("/start") or normalize(text) in {"помощь", "help", "/help"}:
-            self.reset_session(user_id)
             self.client.send_message(chat_id, self.help_text())
             return
 
         if normalize(text) in {"отмена", "сброс", "стоп", "cancel", "/cancel"}:
             self.reset_session(user_id)
-            self.client.send_message(chat_id, "Хорошо, сбросила текущий черновик. Можно начать заново: «новая статья».")
+            self.client.send_message(chat_id, "Текущий диалог закрыт. Можно открыть сохранённую статью или начать новую.")
             return
 
         photos = message.get("photo", [])
@@ -431,7 +441,8 @@ class EditorBot:
             "«Текст: ...»\n"
             "«Сохрани черновик»\n"
             "«Опубликуй»\n\n"
-            "Также можно написать «черновики», «последние статьи» или «отмена»."
+            "Чтобы продолжить работу: «черновики», затем «открой 12» или «открой черновик про Суми-э».\n"
+            "Опубликованную статью можно открыть по ссылке или заголовку. «Отмена» закрывает текущий диалог."
         )
 
     def handle_text(self, user_id, chat_id, text):
@@ -444,6 +455,20 @@ class EditorBot:
 
         if lowered in {"последние", "последние статьи", "latest"}:
             self.list_articles(chat_id, Article.objects.all(), "Последние статьи")
+            return
+
+        if session.mode in {"choose_article", "edit_article", "confirm_unpublish"}:
+            self.handle_article_edit(user_id, chat_id, session, text)
+            return
+
+        opening = re.fullmatch(
+            r"(открой|открыть|продолжи|продолжить|редактируй|редактировать)\s+(.+)", text, re.IGNORECASE,
+        )
+        if opening:
+            if session.mode != "idle":
+                self.client.send_message(chat_id, "Сначала сохраните текущую статью или напишите «отмена».")
+            else:
+                self.open_article(user_id, chat_id, opening[2])
             return
 
         if session.mode == "confirm_publish":
@@ -561,6 +586,11 @@ class EditorBot:
 
     def handle_photo(self, user_id, chat_id, file_id):
         session = self.session(user_id)
+        if session.mode in {"choose_article", "edit_article", "confirm_unpublish"}:
+            self.client.send_message(chat_id, "В этом диалоге можно править текст и рубрику. Существующие фотографии сохранятся.")
+            return
+        if session.mode == "confirm_publish":
+            session.mode = "draft"
         if session.mode != "draft":
             session = Session(mode="draft", data={"language": "ru"})
         photo_file_ids = session.data.setdefault("photo_file_ids", [])
@@ -569,6 +599,221 @@ class EditorBot:
         self.set_session(user_id, session)
         self.client.send_message(chat_id, f"Фото приняла. В статье сейчас фото: {len(photo_file_ids)}.")
         self.ask_next(user_id, chat_id)
+
+    def open_article(self, user_id, chat_id, reference):
+        kind, _, remainder = reference.partition(" ")
+        records = ArticleTranslation.objects.select_related("article").order_by("-article_id", "language")
+        if normalize(kind) in {"черновик", "статью", "статья", "публикацию"}:
+            if normalize(kind) == "черновик":
+                records = records.filter(article__status=Article.Status.DRAFT)
+            reference = remainder.strip()
+        reference = re.sub(r"^про\s+", "", reference, flags=re.IGNORECASE).strip(' «»"')
+        parsed_url = urlsplit(reference) if reference.startswith(("https://", "http://")) else None
+        if parsed_url:
+            match = re.fullmatch(r"/(ru|en|lt)/articles/([\w-]+)/?", parsed_url.path)
+            if parsed_url.hostname not in {"sanghaya.art", "www.sanghaya.art"} or not match:
+                self.client.send_message(chat_id, "Пришлите ссылку на статью Sanghaya или её заголовок.")
+                return
+            matches = list(records.filter(language=match[1], slug=match[2]))
+        elif reference.lstrip("#").isascii() and reference.lstrip("#").isdigit() and len(reference) <= 11:
+            matches = list(records.filter(article_id=int(reference.lstrip("#"))))
+        elif reference and normalize(reference):
+            query = normalize(reference)
+            matches = []
+            exact = []
+            for item in records:
+                title = normalize(item.title)
+                if title == query:
+                    exact.append(item)
+                elif all(word in title for word in query.split()):
+                    matches.append(item)
+            matches = exact or matches
+        else:
+            matches = []
+
+        if not matches:
+            self.client.send_message(chat_id, "Статью не нашла. Напишите часть заголовка, номер из списка или ссылку.")
+        elif len(matches) == 1:
+            self.start_article_edit(user_id, chat_id, matches[0])
+        elif len(matches) <= 8:
+            self.set_session(user_id, Session(mode="choose_article", data={"choices": [item.pk for item in matches]}))
+            lines = [f"{index}. {item.title} [{item.language.upper()}] (#{item.article_id})" for index, item in enumerate(matches, 1)]
+            self.client.send_message(chat_id, "Какую версию открыть? Напишите номер строки.\n" + "\n".join(lines))
+        else:
+            self.client.send_message(chat_id, "Нашлось много статей. Напишите больше слов из заголовка или пришлите ссылку.")
+
+    def start_article_edit(self, user_id, chat_id, item):
+        article = item.article
+        data = {name: getattr(item, name) for name in EDIT_FIELDS}
+        data.update(
+            translation_id=item.pk, category_id=article.category_id,
+            updated_at=article.updated_at.isoformat(), status=article.status,
+        )
+        session = Session(mode="edit_article", data=data)
+        self.set_session(user_id, session)
+        self.client.send_message(chat_id, self.edit_summary(session, item.language))
+
+    def edit_summary(self, session, language):
+        data = session.data
+        status = "опубликована" if data["status"] == Article.Status.PUBLISHED else "черновик"
+        category = Category.objects.filter(pk=data["category_id"]).first()
+        excerpt = data["body"][:650].strip()
+        if len(data["body"]) > 650:
+            excerpt += "…"
+        action = "«сохрани правки»" if data["status"] == Article.Status.PUBLISHED else "«сохрани черновик» или «опубликуй»"
+        return (
+            f"{data['title']} [{language.upper()}] · {status}\n"
+            f"Рубрика: {category_title(category) if category else 'не указана'}\n"
+            f"Анонс: {data['excerpt'] or 'нет'}\n\n{excerpt}\n\n"
+            "Напишите «исправь заголовок», «исправь текст» или «рубрика: …». "
+            f"Чтобы применить изменения: {action}. Чтобы увидеть полный текст: «покажи текст»."
+        )
+
+    def handle_article_edit(self, user_id, chat_id, session, text):
+        lowered = normalize(text)
+        if session.mode == "choose_article":
+            if not lowered.isascii() or not lowered.isdigit() or len(lowered) > 2:
+                self.client.send_message(chat_id, "Напишите номер строки или «отмена».")
+                return
+            choices = session.data["choices"]
+            index = int(lowered) - 1
+            if not 0 <= index < len(choices):
+                self.client.send_message(chat_id, "Такого номера в списке нет.")
+                return
+            item = ArticleTranslation.objects.select_related("article").filter(pk=choices[index]).first()
+            if item:
+                self.start_article_edit(user_id, chat_id, item)
+            else:
+                self.reset_session(user_id)
+                self.client.send_message(chat_id, "Эта версия больше недоступна.")
+            return
+
+        data = session.data
+        if session.mode == "confirm_unpublish":
+            if lowered in {"да", "да сними", "снять с публикации"}:
+                self.save_article_edit(user_id, chat_id, session, Article.Status.DRAFT, status_only=True)
+            else:
+                session.mode = "edit_article"
+                self.set_session(user_id, session)
+                self.client.send_message(chat_id, "Публикация остаётся на сайте. Можно продолжить правки.")
+            return
+
+        if lowered in {"сними с публикации", "снять с публикации", "убери с сайта"}:
+            if data["status"] == Article.Status.DRAFT:
+                self.client.send_message(chat_id, "Эта статья уже черновик.")
+            else:
+                session.mode = "confirm_unpublish"
+                self.set_session(user_id, session)
+                self.client.send_message(
+                    chat_id, f"Снять «{data['title']}» с сайта на всех языках? Напишите «да» или «нет».",
+                )
+            return
+
+        if lowered in {"покажи текст", "покажи весь текст"}:
+            self.client.send_message(chat_id, data["body"])
+            return
+        if lowered in {"покажи как выглядит", "предпросмотр", "готово", "посмотри"}:
+            language = ArticleTranslation.objects.filter(pk=data["translation_id"]).values_list("language", flat=True).first()
+            if language:
+                self.client.send_message(chat_id, self.edit_summary(session, language))
+            else:
+                self.reset_session(user_id)
+                self.client.send_message(chat_id, "Эта версия больше недоступна.")
+            return
+
+        if not session.waiting_for:
+            if lowered in {"сохрани", "сохрани правки", "сохранить правки"}:
+                self.save_article_edit(user_id, chat_id, session, data["status"])
+                return
+            if is_publish_command(text):
+                self.save_article_edit(user_id, chat_id, session, Article.Status.PUBLISHED)
+                return
+            if is_draft_command(text):
+                if data["status"] == Article.Status.PUBLISHED:
+                    self.client.send_message(chat_id, "Статья уже опубликована. Напишите «сохрани правки» или «сними с публикации».")
+                else:
+                    self.save_article_edit(user_id, chat_id, session, Article.Status.DRAFT)
+                return
+
+        for field, (label, prompt, _) in EDIT_FIELDS.items():
+            if lowered in {f"исправь {label}", f"измени {label}", f"замени {label}"}:
+                session.waiting_for = field
+                self.set_session(user_id, session)
+                self.client.send_message(chat_id, prompt)
+                return
+
+        continuation = re.fullmatch(r"добавь к тексту\s*:\s*(.+)", text, re.IGNORECASE | re.DOTALL)
+        fields = extract_labeled_fields(text)
+        if continuation:
+            fields = {"body": f"{data['body']}\n\n{continuation[1].strip()}"}
+        elif not fields and session.waiting_for and text:
+            fields = {session.waiting_for: text}
+        changes = {field: value for field, value in fields.items() if field in EDIT_FIELDS}
+
+        if "category" in fields:
+            category = self.find_category(fields["category"])
+            if not category:
+                self.client.send_message(chat_id, self.category_question())
+                return
+            changes["category_id"] = category.pk
+
+        for field, value in changes.items():
+            if field in EDIT_FIELDS:
+                label, _, limit = EDIT_FIELDS[field]
+                if limit and len(value) > limit:
+                    self.client.send_message(chat_id, f"Поле «{label}» должно быть не длиннее {limit} символов.")
+                    return
+
+        if changes:
+            data.update(changes)
+            session.waiting_for = ""
+            self.set_session(user_id, session)
+            self.client.send_message(chat_id, "Правка подготовлена. Напишите «покажи, как выглядит» или «сохрани правки».")
+        else:
+            self.client.send_message(chat_id, "Напишите, что изменить: «исправь заголовок», «исправь текст» или «рубрика: …».")
+
+    def save_article_edit(self, user_id, chat_id, session, status, *, status_only=False):
+        data = session.data
+        if not status_only and (not data["title"].strip() or not data["body"].strip()):
+            self.client.send_message(chat_id, "Перед сохранением нужны заголовок и текст.")
+            return
+        with transaction.atomic():
+            item = ArticleTranslation.objects.select_related("article").filter(pk=data["translation_id"]).first()
+            saved = False
+            if item:
+                article = item.article
+                fields = {"status": status, "updated_at": timezone.now()}
+                if status == Article.Status.PUBLISHED and article.published_at is None:
+                    fields["published_at"] = fields["updated_at"]
+                if not status_only:
+                    fields["category_id"] = data["category_id"]
+                saved = Article.objects.filter(pk=article.pk, updated_at=data["updated_at"]).update(**fields)
+                if saved and not status_only:
+                    for field in EDIT_FIELDS:
+                        setattr(item, field, data[field])
+                    item.seo_title = item.title
+                    item.seo_description = item.excerpt
+                    item.save(update_fields=[*EDIT_FIELDS, "seo_title", "seo_description"])
+        if not saved:
+            session.mode = "edit_article"
+            self.set_session(user_id, session)
+            self.client.send_message(chat_id, "Статья изменилась, пока вы её редактировали. Можно забрать свой текст командой «покажи текст», затем написать «отмена» и снова открыть статью.")
+            return
+
+        if status_only:
+            data["status"] = status
+            data["updated_at"] = fields["updated_at"].isoformat()
+            session.mode = "edit_article"
+            self.set_session(user_id, session)
+            self.client.send_message(chat_id, f"«{item.title}» снята с сайта. Её можно снова опубликовать из черновиков.")
+            return
+
+        if status == Article.Status.PUBLISHED:
+            message = f"Правки сохранены.\n{article_url(item)}" if data["status"] == status else f"«{item.title}» опубликована.\n{article_url(item)}"
+        else:
+            message = f"Черновик «{item.title}» сохранён. Чтобы продолжить, напишите «открой {item.article_id}»."
+        self.reset_session(user_id)
+        self.client.send_message(chat_id, message)
 
     def ask_next(self, user_id, chat_id):
         session = self.session(user_id)

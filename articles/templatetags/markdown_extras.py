@@ -1,3 +1,4 @@
+from collections import Counter
 from html import unescape
 
 import markdown
@@ -29,4 +30,6 @@ def article_markdown(text):
     )
     html = renderer.convert(text)
     sections = list(toc_sections(renderer.toc_tokens))
+    title_counts = Counter(section["title"].casefold() for section in sections)
+    sections = [section for section in sections if title_counts[section["title"].casefold()] == 1]
     return {"html": mark_safe(html), "sections": sections if len(sections) >= 3 else []}
