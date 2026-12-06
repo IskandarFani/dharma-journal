@@ -1,5 +1,4 @@
 {% extends "base.html" %}
-{% load markdown_extras %}
 {% load image_extras %}
 
 {% block title %}{{ translation.title }} | Sanghaya{% endblock %}
@@ -24,6 +23,7 @@
                     <span class="article-chevron" aria-hidden="true"></span>
                 </summary>
                 <nav aria-label="{{ ui.menu }}">
+                    <a href="{% url 'article_archive' language %}">{{ ui.article_archive }}</a>
                     {% for item in navigation_categories %}
                         <a href="{% url 'category_detail' language item.translation.slug %}">
                             {{ item.translation.title }}
@@ -38,7 +38,6 @@
 {% endblock %}
 
 {% block content %}
-{% article_markdown translation.body as rendered_article %}
 <article class="mx-auto max-w-7xl min-w-0 px-4 pt-6 md:px-6 md:pt-10">
     <header class="border-b hairline pb-6 md:pb-8">
         <div class="grid min-w-0 gap-5 {% if gallery_images %}lg:grid-cols-[minmax(0,0.9fr)_minmax(0,0.72fr)] lg:items-center lg:gap-10{% else %}mx-auto max-w-3xl{% endif %}">

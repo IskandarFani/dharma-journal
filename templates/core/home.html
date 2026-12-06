@@ -153,9 +153,12 @@
 
     <aside class="mt-10 border-y hairline py-6 md:mt-12">
         <div class="grid gap-5 md:grid-cols-[180px_1fr] md:items-start">
-            <h3 class="editorial-kicker text-stone-500">
-                {{ ui.latest }}
-            </h3>
+            <div>
+                <h3 class="editorial-kicker text-stone-500">{{ ui.latest }}</h3>
+                <a href="{% url 'article_archive' language %}" class="mt-2 inline-flex min-h-8 items-center text-sm text-amber-900 underline underline-offset-4">
+                    {{ ui.article_archive }} <span aria-hidden="true" class="ml-2">&rarr;</span>
+                </a>
+            </div>
 
             <div class="grid gap-5 md:grid-cols-3">
                 {% for card in latest_cards %}

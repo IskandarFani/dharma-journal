@@ -1,5 +1,7 @@
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
+from django.urls import reverse
 
+from articles.models import Article, ArticleImage, ArticleTranslation, Category, CategoryTranslation
 from articles.templatetags.markdown_extras import article_markdown
 
 
@@ -26,3 +28,65 @@ class ArticleContentsTests(SimpleTestCase):
 
         self.assertEqual(result["sections"], [])
         self.assertIn("<p>Second.</p>", result["html"])
+
+
+class PublicArticlesTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.category = Category.objects.create()
+        cls.other_category = Category.objects.create()
+        CategoryTranslation.objects.create(category=cls.category, language="ru", slug="practice", title="Practice")
+        CategoryTranslation.objects.create(category=cls.category, language="lt", slug="praktika", title="Praktika")
+        CategoryTranslation.objects.create(category=cls.other_category, language="ru", slug="culture", title="Culture")
+
+    def create_article(self, slug, title, *, language="ru", category=None, status=Article.Status.PUBLISHED, **fields):
+        article = Article.objects.create(category=category or self.category, status=status)
+        return ArticleTranslation.objects.create(
+            article=article, language=language, slug=slug, title=title,
+            body="A **formatted** first paragraph.", **fields,
+        )
+
+    def test_archive_filters_published_articles_by_title_language_and_category(self):
+        title = "\u0414\u0445\u0430\u0440\u043c\u0430 (1)"
+        self.create_article("correct", title)
+        self.create_article("other-category", title, category=self.other_category)
+        self.create_article("draft", title, status=Article.Status.DRAFT)
+        self.create_article("lithuanian", title, language="lt")
+        self.create_article("without-brackets", title.replace("(1)", "1"))
+
+        response = self.client.get(reverse("article_archive", args=["ru"]), {"q": title.upper(), "category": "practice"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([item.slug for item in response.context["archive_page"]], ["correct"])
+        self.assertIn("category=praktika", response.context["language_links"][2]["url"])
+
+    def test_archive_paginates_and_preserves_filters(self):
+        for index in range(13):
+            self.create_article(f"test-{index}", f"Article {index}")
+        path = reverse("article_archive", args=["ru"])
+
+        response = self.client.get(path, {"q": "article", "category": "practice"})
+        self.assertContains(response, 'href="?q=article&amp;category=practice&amp;page=2"')
+        self.assertEqual(len(response.context["archive_page"].object_list), 12)
+        response = self.client.get(path, {"q": "article", "category": "practice", "page": 2})
+        self.assertEqual(len(response.context["archive_page"].object_list), 1)
+
+    def test_article_preview_uses_its_url_and_gallery_fallback(self):
+        translation = self.create_article("example", 'Example & "title"')
+        ArticleImage.objects.create(article=translation.article, image="articles/gallery/example.jpg")
+
+        response = self.client.get(reverse("article_detail", args=["ru", "example"]))
+
+        self.assertContains(response, '<meta property="og:title" content="Example &amp; &quot;title&quot;">')
+        self.assertContains(response, '<meta property="og:type" content="article">')
+        self.assertContains(response, '<link rel="canonical" href="https://sanghaya.art/ru/articles/example/">')
+        self.assertContains(response, '<meta property="og:description" content="A formatted first paragraph.">')
+        self.assertContains(response, '<meta property="og:image" content="https://sanghaya.art/media/articles/gallery/example.jpg">')
+        self.assertNotContains(response, 'property="og:image:width"')
+
+    def test_article_preview_uses_default_image_without_photos(self):
+        self.create_article("example", "Example", excerpt="Article summary")
+        response = self.client.get(reverse("article_detail", args=["ru", "example"]))
+
+        self.assertContains(response, '<meta property="og:description" content="Article summary">')
+        self.assertContains(response, '<meta property="og:image" content="https://sanghaya.art/static/core/sanghaya-preview.jpg">')

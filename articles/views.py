@@ -1,7 +1,15 @@
-from django.shortcuts import get_object_or_404, redirect, render
+import re
+from html import unescape
+from urllib.parse import urlencode, urljoin
+
+from django.core.paginator import Paginator
+from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
+from django.utils.html import strip_tags
+from django.utils.text import Truncator
 
 from articles.models import Article, ArticleTranslation, Category, CategoryTranslation
+from articles.templatetags.markdown_extras import article_markdown
 from core.i18n import get_ui_text
 
 
@@ -107,6 +115,57 @@ def make_language_links_for_category(category, current_language):
     return links
 
 
+def article_archive(request, language):
+    language = normalize_language(language)
+    navigation_categories = get_navigation_categories(language)
+    categories = {item["category"].pk: item["translation"] for item in navigation_categories}
+    category_slug = request.GET.get("category", "")
+    category = next((item for item in categories.values() if item.slug == category_slug), None)
+    query = request.GET.get("q", "")[:120].strip()
+
+    translations = (
+        ArticleTranslation.objects.filter(language=language, article__status=Article.Status.PUBLISHED)
+        .select_related("article")
+        .order_by("-article__published_at", "-article__created_at", "-article_id")
+    )
+    filters = {}
+    if query:
+        # SQLite's case-insensitive LIKE only folds ASCII.
+        translations = translations.filter(title__iregex=re.escape(query))
+        filters["q"] = query
+    if category:
+        translations = translations.filter(article__category_id=category.category_id)
+        filters["category"] = category.slug
+
+    page = Paginator(translations, 12).get_page(request.GET.get("page"))
+    language_links = []
+    for code, label in AVAILABLE_LANGUAGES:
+        language_filters = {"q": query} if query else {}
+        if category:
+            localized_category = category if code == language else category.category.get_translation(code)
+            if localized_category:
+                language_filters["category"] = localized_category.slug
+        url = reverse("article_archive", args=[code])
+        if language_filters:
+            url = f"{url}?{urlencode(language_filters)}"
+        language_links.append({"code": code, "label": label, "url": url, "is_current": code == language})
+
+    return render(request, "articles/archive.html", {
+        "language": language,
+        "language_links": language_links,
+        "navigation_categories": navigation_categories,
+        "ui": get_ui_text(language),
+        "query": query,
+        "selected_category": category,
+        "archive_filters": filters,
+        "archive_page": page,
+        "article_cards": [
+            {"translation": item, "category_translation": categories.get(item.article.category_id)}
+            for item in page
+        ],
+    })
+
+
 def article_detail(request, language, slug):
     language = normalize_language(language)
 
@@ -153,18 +212,33 @@ def article_detail(request, language, slug):
         .order_by("-article__published_at", "-article__created_at", "-article_id")[:3]
     )
 
+    ui = get_ui_text(language)
+    rendered_article = article_markdown(translation.body)
+    preview_image = article.cover_image or (article_images[0].image if article_images else None)
+    preview_description = translation.seo_description.strip() or translation.excerpt.strip() or translation.subtitle.strip()
+    description_text = unescape(strip_tags(preview_description or rendered_article["html"]))
+    preview_description = Truncator(" ".join(description_text.split())).chars(180)
+    canonical_url = urljoin("https://sanghaya.art/", reverse("article_detail", args=[language, translation.slug]))
+
     context = {
         "language": language,
         "available_languages": AVAILABLE_LANGUAGES,
         "language_links": make_language_links_for_article(article, language),
         "navigation_categories": get_navigation_categories(language),
-        "ui": get_ui_text(language),
+        "ui": ui,
 
         "article": article,
         "translation": translation,
         "category_translation": category_translation,
         "gallery_images": gallery_images,
         "related_articles": related_articles,
+        "rendered_article": rendered_article,
+        "article_preview": {
+            "title": translation.title,
+            "description": preview_description or ui["site_subtitle"],
+            "url": canonical_url,
+            "image": urljoin(canonical_url, preview_image.url) if preview_image else None,
+        },
     }
 
     return render(request, "articles/article_detail.html", context)

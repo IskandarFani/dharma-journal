@@ -3,7 +3,7 @@ from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import path
 
-from articles.views import article_detail, category_detail
+from articles.views import article_archive, article_detail, category_detail
 from core.views import about, home, issue_detail, subscribe
 
 
@@ -19,6 +19,7 @@ urlpatterns = [
     path("<str:language>/about/", about, name="about"),
     path("<str:language>/subscribe/", subscribe, name="subscribe"),
     path("<str:language>/issues/<slug:slug>/", issue_detail, name="issue_detail"),
+    path("<str:language>/articles/", article_archive, name="article_archive"),
     path("<str:language>/articles/<slug:slug>/", article_detail, name="article_detail"),
     path("<str:language>/categories/<slug:slug>/", category_detail, name="category_detail"),
 ]
