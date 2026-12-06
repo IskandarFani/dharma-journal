@@ -11,7 +11,8 @@ from django.test import TestCase
 from django.utils import timezone
 from PIL import Image
 
-from articles.models import Article, ArticleImage, ArticleTranslation, Category
+from articles.models import Article, ArticleImage, ArticleTranslation, Category, CategoryTranslation
+from editorial_bot.dialogue import interpret
 from editorial_bot.management.commands.run_editor_bot import EditorBot, Session, extract_labeled_fields
 from editorial_bot.models import EditorialPreview
 
@@ -252,3 +253,82 @@ class ArticleEditingTests(TestCase):
             self.assertEqual(self.article.cover_image.name, "1.png")
             self.assertEqual(self.original.title, "Суми-э")
             self.assertEqual(self.article.images.count(), 2)
+
+    def test_polite_requests_continue_draft_and_edit_without_colon(self):
+        self.send("Здравствуйте, откройте последний черновик, пожалуйста.")
+        self.assertEqual(self.bot.session(7).data["translation_id"], self.original.pk)
+        self.send("Что дальше?")
+        self.assertIn("Открыта статья", self.client_api.send_message.call_args.args[1])
+        self.send("Поменяйте заголовок на Сделаем лучше, пожалуйста.")
+        self.send("Давайте пока оставим её черновиком.")
+        self.original.refresh_from_db()
+        self.assertEqual(self.original.title, "Сделаем лучше")
+        self.assertEqual(self.original.body, "Original text.")
+        self.assertEqual(self.original.article.status, Article.Status.DRAFT)
+
+    def test_question_and_acknowledgement_do_not_become_article_text(self):
+        data = {"title": "New", "body": "Original text.", "category_id": self.article.category_id}
+        self.bot.set_session(7, Session(mode="confirm_publish", data=data))
+        for message in ("Спасибо большое", "Фото дошли?", "Почему не видно фото?", "Опубликуй?", "Давай пока не будем публиковать"):
+            with self.subTest(message=message):
+                self.send(message)
+                self.assertEqual(self.bot.session(7).data["body"], "Original text.")
+                self.assertEqual(Article.objects.count(), 1)
+
+        self.send("Тут будет ещё абзац.")
+        self.assertEqual(data["body"], "Original text.")
+        self.assertIn("Это продолжение", self.client_api.send_message.call_args.args[1])
+        self.send("И ещё сообщение.")
+        self.assertEqual(data["pending_text"], "Тут будет ещё абзац.")
+        self.send("Опубликуй")
+        self.assertEqual(Article.objects.count(), 1)
+        self.send("Да, добавь")
+        self.assertEqual(data["body"], "Original text.\n\nТут будет ещё абзац.")
+        self.send("Опубликуйте статью, пожалуйста.")
+        self.assertTrue(ArticleTranslation.objects.filter(title="New", article__status=Article.Status.PUBLISHED).exists())
+
+    def test_labeled_body_is_stored_once_and_followup_fields_are_not_appended(self):
+        CategoryTranslation.objects.create(category=self.article.category, language="ru", title="Сокровищница", slug="treasury")
+        self.send("Здравствуйте! Хочу новую статью.")
+        self.send("Давайте в Сокровищницу")
+        self.send("Тишина")
+        self.send("Текст: Первая часть.\n\nВторая часть.")
+        self.send("Язык: литовский")
+        self.send("Поменяйте анонс на Короткий анонс.")
+        data = self.bot.session(7).data
+        self.assertEqual(data["body"], "Первая часть.\n\nВторая часть.")
+        self.assertEqual(data["language"], "lt")
+        self.assertEqual(data["excerpt"], "Короткий анонс.")
+        self.assertEqual(data["category_id"], self.article.category_id)
+
+    def test_unpublishing_waits_for_a_real_confirmation(self):
+        self.article.status = Article.Status.PUBLISHED
+        self.article.save()
+        self.send(f"открой {self.article.pk}")
+        self.send("Убери с сайта, пожалуйста.")
+        self.send("Что дальше?")
+        self.send("Да?")
+        self.send("Я ещё подумаю.")
+        self.assertEqual(self.bot.session(7).mode, "confirm_unpublish")
+        self.article.refresh_from_db()
+        self.assertEqual(self.article.status, Article.Status.PUBLISHED)
+        self.send("Нет, оставь как есть")
+        self.assertEqual(self.bot.session(7).mode, "edit_article")
+        self.article.refresh_from_db()
+        self.assertEqual(self.article.status, Article.Status.PUBLISHED)
+
+    def test_interpreter_preserves_article_prose_and_handles_small_requests(self):
+        self.assertIsNone(interpret("Во второй главе мы поговорим о том, как сохранять внимание."))
+        self.assertIsNone(interpret("Когда человек задаёт вопрос?\n\nВторой абзац."))
+        self.assertEqual(interpret("Можно посмотреть статью на сайте?").action, "preview")
+        self.assertEqual(interpret("Все фото дошли?").action, "photos")
+        self.assertEqual(interpret("Покажите мои черновики, пожалуйста.").action, "drafts")
+
+    def test_opening_a_bare_link_is_limited_to_idle_chat(self):
+        self.send("https://sanghaya.art/ru/articles/sumi-e/")
+        self.assertEqual(self.bot.session(7).data["translation_id"], self.original.pk)
+        self.bot.set_session(7, Session(mode="confirm_publish", data={
+            "title": "New", "body": "Text.", "category_id": self.article.category_id,
+        }))
+        self.send("Добавь к тексту: ещё одна строка.")
+        self.assertEqual(self.bot.session(7).data["body"], "Text.\n\nещё одна строка.")
