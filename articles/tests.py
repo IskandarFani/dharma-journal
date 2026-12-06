@@ -110,6 +110,7 @@ class PublicArticlesTests(TestCase):
         article = self.client.get(reverse("article_detail", args=["ru", "example"]))
         self.assertContains(article, '<link rel="alternate" hreflang="lt" href="https://sanghaya.art/lt/articles/pavyzdys/">')
         self.assertNotContains(article, '<link rel="alternate" hreflang="en"')
+        self.assertEqual([item["code"] for item in article.context["language_links"]], ["ru", "lt"])
         robots = self.client.get("/robots.txt")
         self.assertContains(robots, "Sitemap: https://sanghaya.art/sitemap.xml")
         self.assertTrue(robots["Content-Type"].startswith("text/plain"))
@@ -121,3 +122,19 @@ class PublicArticlesTests(TestCase):
         self.assertIn("https://sanghaya.art/ru/articles/example/", urls)
         self.assertIn("https://sanghaya.art/lt/articles/pavyzdys/", urls)
         self.assertNotIn("https://sanghaya.art/ru/articles/hidden/", urls)
+
+    def test_home_selects_featured_article_from_the_requested_language(self):
+        unrelated = self.create_article("featured", "Featured")
+        Article.objects.filter(pk=unrelated.article_id).update(is_featured=True)
+        available = self.create_article("pavyzdys", "Pavyzdys", language="lt")
+        response = self.client.get(reverse("home", args=["lt"]))
+        self.assertEqual(response.context["featured_card"]["translation"], available)
+
+    def test_additional_gallery_images_are_loaded_only_on_demand(self):
+        item = self.create_article("gallery", "Gallery")
+        ArticleImage.objects.create(article=item.article, image="articles/gallery/one.jpg", order=1)
+        ArticleImage.objects.create(article=item.article, image="articles/gallery/two.jpg", order=2)
+        response = self.client.get(reverse("article_detail", args=["ru", "gallery"]))
+        self.assertContains(response, 'src="/media/articles/gallery/one.jpg"')
+        self.assertContains(response, 'data-src="/media/articles/gallery/two.jpg"')
+        self.assertNotContains(response, ' src="/media/articles/gallery/two.jpg"')

@@ -157,7 +157,7 @@ def home(request, language="ru"):
     language = normalize_language(language)
 
     articles = (
-        Article.objects.filter(status=Article.Status.PUBLISHED)
+        Article.objects.filter(status=Article.Status.PUBLISHED, translations__language=language)
         .select_related("category", "author", "issue")
         .prefetch_related("translations", "category__translations")
     )

@@ -1,5 +1,4 @@
 {% extends "base.html" %}
-{% load image_extras %}
 
 {% block title %}{{ translation.title }} | Sanghaya{% endblock %}
 
@@ -9,7 +8,7 @@
         <a href="{% url 'home' language %}" class="article-masthead-brand serif">Sanghaya</a>
 
         <div class="article-masthead-tools">
-            <nav class="article-languages" aria-label="{{ ui.language }}">
+                <nav class="article-languages" aria-label="{{ ui.language }}">
                 {% for item in language_links %}
                     <a href="{{ item.url }}" hreflang="{{ item.code }}"{% if item.is_current %} aria-current="page"{% endif %}>
                         {{ item.label }}
@@ -79,51 +78,48 @@
 
             {% if gallery_images %}
                 <figure class="article-gallery min-w-0" data-article-gallery>
-                    <div class="article-gallery-track">
+                    <div class="article-gallery-stage" data-gallery-stage>
                         {% for gallery_image in gallery_images %}
-                            <div
-                                data-gallery-slide
-                                class="article-gallery-slide {{ gallery_image.image|image_frame:1.6 }}"
-                            >
+                            <div data-gallery-slide data-caption="{{ gallery_image.caption }}" {% if not forloop.first %}hidden{% endif %}>
                                 <img
-                                    src="{{ gallery_image.url }}"
+                                    {% if forloop.first %}src{% else %}data-src{% endif %}="{{ gallery_image.url }}"
                                     alt="{{ gallery_image.alt }}"
-                                    class="aspect-[16/10] h-full w-full {{ gallery_image.image|image_fit:1.6 }}"
+                                    decoding="async"
+                                    draggable="false"
+                                    class="article-gallery-image"
                                 >
                             </div>
                         {% endfor %}
-                    </div>
-
-                    {% if gallery_images|length > 1 %}
-                        <button class="article-gallery-button article-gallery-button-prev" type="button" data-gallery-prev aria-label="Previous image">
-                            <span aria-hidden="true">&#8249;</span>
-                        </button>
-                        <button class="article-gallery-button article-gallery-button-next" type="button" data-gallery-next aria-label="Next image">
-                            <span aria-hidden="true">&#8250;</span>
-                        </button>
-
-                        <div class="article-gallery-count" aria-live="polite">
-                            <span data-gallery-current>1</span> / {{ gallery_images|length }}
-                        </div>
-
-                        <nav class="article-gallery-nav" aria-label="Article gallery">
-                            {% for gallery_image in gallery_images %}
-                                <button
-                                    type="button"
-                                    data-gallery-dot="{{ forloop.counter0 }}"
-                                    aria-label="Image {{ forloop.counter }}"
-                                ></button>
-                            {% endfor %}
-                        </nav>
-                    {% endif %}
-
-                    {% for gallery_image in gallery_images %}
-                        {% if forloop.first and gallery_image.caption %}
-                            <figcaption class="mt-3 text-sm leading-6 text-stone-500">
-                                {{ gallery_image.caption }}
-                            </figcaption>
+                        {% if gallery_images|length > 1 %}
+                            <button class="article-gallery-button article-gallery-button-prev" type="button" data-gallery-prev aria-label="{{ gallery_labels.previous }}" title="{{ gallery_labels.previous }}">
+                                <span aria-hidden="true">&#8249;</span>
+                            </button>
+                            <button class="article-gallery-button article-gallery-button-next" type="button" data-gallery-next aria-label="{{ gallery_labels.next }}" title="{{ gallery_labels.next }}">
+                                <span aria-hidden="true">&#8250;</span>
+                            </button>
+                            <div class="article-gallery-count" aria-live="polite">
+                                <span data-gallery-current>1</span> / {{ gallery_images|length }}
+                            </div>
                         {% endif %}
-                    {% endfor %}
+                        <button class="article-gallery-button article-gallery-expand" type="button" data-gallery-expand aria-label="{{ gallery_labels.expand }}" title="{{ gallery_labels.expand }}">
+                            <span class="article-gallery-expand-icon" aria-hidden="true">&#x26F6;</span>
+                        </button>
+                    </div>
+                    <figcaption class="mt-3 text-sm leading-6 text-stone-600" data-gallery-caption {% if not gallery_images.0.caption %}hidden{% endif %}>{{ gallery_images.0.caption }}</figcaption>
+                    <dialog class="article-gallery-dialog" data-gallery-dialog aria-label="{{ gallery_labels.title }}">
+                        <button class="article-gallery-button article-gallery-close" type="button" data-gallery-close aria-label="{{ gallery_labels.close }}" title="{{ gallery_labels.close }}">
+                            <span aria-hidden="true">&times;</span>
+                        </button>
+                        <div class="article-gallery-dialog-stage" data-gallery-stage>
+                            <img data-gallery-full-image alt="" draggable="false">
+                            {% if gallery_images|length > 1 %}
+                                <button class="article-gallery-button article-gallery-button-prev" type="button" data-gallery-prev aria-label="{{ gallery_labels.previous }}" title="{{ gallery_labels.previous }}"><span aria-hidden="true">&#8249;</span></button>
+                                <button class="article-gallery-button article-gallery-button-next" type="button" data-gallery-next aria-label="{{ gallery_labels.next }}" title="{{ gallery_labels.next }}"><span aria-hidden="true">&#8250;</span></button>
+                                <div class="article-gallery-count" aria-live="polite"><span data-gallery-current>1</span> / {{ gallery_images|length }}</div>
+                            {% endif %}
+                        </div>
+                        <p class="article-gallery-dialog-caption" data-gallery-caption hidden></p>
+                    </dialog>
                 </figure>
             {% endif %}
         </div>
@@ -401,45 +397,58 @@
         font-style: italic;
     }
 
-    .article-gallery-track {
-        display: flex;
-        overflow: hidden;
-        border-radius: 0.125rem;
-    }
-
-    .article-gallery-slide {
-        min-width: 100%;
-        overflow: hidden;
-        transition: transform 220ms ease;
-    }
-
-    .article-gallery {
+    .article-gallery-stage,
+    .article-gallery-dialog-stage {
         position: relative;
+        touch-action: pan-y pinch-zoom;
     }
 
-    .article-gallery-nav {
-        display: flex;
-        justify-content: center;
-        gap: 0.6rem;
-        margin-top: 0.75rem;
+    .article-gallery-image {
+        display: block;
+        width: 100%;
+        aspect-ratio: 16 / 10;
+        object-fit: contain;
     }
 
-    .article-gallery-nav button {
-        width: 0.62rem;
-        height: 0.62rem;
-        border: 1px solid #78716c;
-        border-radius: 999px;
-        background: transparent;
-        cursor: pointer;
+    .article-gallery-dialog {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        max-width: none;
+        height: 100%;
+        max-height: none;
+        margin: 0;
         padding: 0;
+        overflow: auto;
+        border: 0;
+        background: #171614;
+        color: #f5f2eb;
     }
 
-    .article-gallery-nav button.is-active,
-    .article-gallery-nav button:focus,
-    .article-gallery-nav button:hover {
-        border-color: #92400e;
-        background: #92400e;
-        outline: none;
+    .article-gallery-dialog[open] {
+        display: grid;
+        grid-template-rows: minmax(0, 1fr) auto;
+        padding: 3.5rem 0 1rem;
+    }
+
+    .article-gallery-dialog::backdrop {
+        background: #171614;
+    }
+
+    html:has(.article-gallery-dialog[open]) {
+        overflow: hidden;
+    }
+
+    .article-gallery-dialog-stage img {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+    }
+
+    .article-gallery-dialog-caption {
+        padding: 0.75rem 1rem 0;
+        text-align: center;
+        overflow-wrap: anywhere;
     }
 
     .article-gallery-button {
@@ -447,8 +456,8 @@
         top: 50%;
         z-index: 2;
         display: grid;
-        width: 2.5rem;
-        height: 2.5rem;
+        width: 2.75rem;
+        height: 2.75rem;
         place-items: center;
         border: 1px solid rgba(28, 25, 23, 0.18);
         border-radius: 999px;
@@ -458,12 +467,15 @@
         transition: background 160ms ease, border-color 160ms ease, color 160ms ease;
     }
 
-    .article-gallery-button:hover,
-    .article-gallery-button:focus {
+    .article-gallery-button:hover {
         border-color: rgba(146, 64, 14, 0.5);
         background: rgba(146, 64, 14, 0.92);
         color: #fff7ed;
-        outline: none;
+    }
+
+    .article-gallery-button:focus-visible {
+        outline: 2px solid #92400e;
+        outline-offset: 2px;
     }
 
     .article-gallery-button span {
@@ -481,18 +493,29 @@
         right: 0.75rem;
     }
 
+    .article-gallery-expand,
+    .article-gallery-close {
+        top: 0.6rem;
+        right: 0.65rem;
+        transform: none;
+    }
+
     .article-gallery-count {
         position: absolute;
         right: 0.75rem;
-        bottom: 2.1rem;
+        bottom: 0.65rem;
         z-index: 2;
         border-radius: 999px;
         background: rgba(28, 25, 23, 0.66);
         color: #faf7f0;
         font-size: 0.72rem;
-        letter-spacing: 0.12em;
         line-height: 1;
         padding: 0.45rem 0.6rem;
+    }
+
+    .article-gallery-expand .article-gallery-expand-icon {
+        font-family: Arial, sans-serif;
+        font-size: 1.2rem;
     }
 
     .article-body hr {
@@ -508,11 +531,6 @@
 
         .article-body h3 {
             font-size: 1.35rem;
-        }
-
-        .article-gallery-button {
-            width: 2.15rem;
-            height: 2.15rem;
         }
 
         .article-gallery-button-prev {
@@ -541,35 +559,73 @@
 
     document.querySelectorAll("[data-article-gallery]").forEach((gallery) => {
         const slides = Array.from(gallery.querySelectorAll("[data-gallery-slide]"));
-        const dots = Array.from(gallery.querySelectorAll("[data-gallery-dot]"));
-        const current = gallery.querySelector("[data-gallery-current]");
-        const previous = gallery.querySelector("[data-gallery-prev]");
-        const next = gallery.querySelector("[data-gallery-next]");
+        const dialog = gallery.querySelector("[data-gallery-dialog]");
+        const expanded = dialog.querySelector("[data-gallery-full-image]");
+        const expand = gallery.querySelector("[data-gallery-expand]");
         let activeIndex = 0;
 
         function showSlide(index) {
-            if (!slides.length) {
-                return;
-            }
-
             activeIndex = (index + slides.length) % slides.length;
-            slides.forEach((slide) => {
-                slide.style.transform = `translateX(-${activeIndex * 100}%)`;
+            const slide = slides[activeIndex];
+            const image = slide.querySelector("img");
+            if (image.dataset.src) {
+                image.src = image.dataset.src;
+                delete image.dataset.src;
+            }
+            slides.forEach((item, position) => {
+                item.hidden = position !== activeIndex;
             });
-            dots.forEach((dot, dotIndex) => {
-                dot.classList.toggle("is-active", dotIndex === activeIndex);
+            gallery.querySelectorAll("[data-gallery-current]").forEach((counter) => {
+                counter.textContent = String(activeIndex + 1);
             });
-            if (current) {
-                current.textContent = String(activeIndex + 1);
+            gallery.querySelectorAll("[data-gallery-caption]").forEach((caption) => {
+                caption.textContent = slide.dataset.caption;
+                caption.hidden = !slide.dataset.caption;
+            });
+            if (dialog.open) {
+                expanded.src = image.src;
+                expanded.alt = image.alt;
             }
         }
 
-        previous?.addEventListener("click", () => showSlide(activeIndex - 1));
-        next?.addEventListener("click", () => showSlide(activeIndex + 1));
-        dots.forEach((dot) => {
-            dot.addEventListener("click", () => showSlide(Number(dot.dataset.galleryDot)));
+        gallery.querySelectorAll("[data-gallery-prev]").forEach((button) => {
+            button.addEventListener("click", () => showSlide(activeIndex - 1));
         });
-        showSlide(0);
+        gallery.querySelectorAll("[data-gallery-next]").forEach((button) => {
+            button.addEventListener("click", () => showSlide(activeIndex + 1));
+        });
+        expand.addEventListener("click", () => {
+            dialog.showModal();
+            showSlide(activeIndex);
+        });
+        dialog.querySelector("[data-gallery-close]").addEventListener("click", () => dialog.close());
+        dialog.addEventListener("close", () => expand.focus({ preventScroll: true }));
+        gallery.addEventListener("keydown", (event) => {
+            if (slides.length < 2 || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+            event.preventDefault();
+            showSlide(activeIndex + (event.key === "ArrowRight" ? 1 : -1));
+        });
+        gallery.querySelectorAll("[data-gallery-stage]").forEach((stage) => {
+            let start = null;
+            stage.addEventListener("pointerdown", (event) => {
+                if (event.isPrimary && event.button === 0 && !event.target.closest("button")) {
+                    start = event;
+                    stage.setPointerCapture(event.pointerId);
+                } else {
+                    start = null;
+                }
+            });
+            stage.addEventListener("pointerup", (event) => {
+                if (!start || event.pointerId !== start.pointerId) return;
+                const dx = event.clientX - start.clientX;
+                const dy = event.clientY - start.clientY;
+                start = null;
+                if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) {
+                    showSlide(activeIndex + (dx < 0 ? 1 : -1));
+                }
+            });
+            stage.addEventListener("pointercancel", () => { start = null; });
+        });
     });
 </script>
 {% endblock %}

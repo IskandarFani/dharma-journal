@@ -19,6 +19,12 @@ AVAILABLE_LANGUAGES = [
     ("lt", "LT"),
 ]
 
+GALLERY_LABELS = {
+    "ru": {"title": "Фотографии", "previous": "Предыдущее фото", "next": "Следующее фото", "expand": "На весь экран", "close": "Закрыть"},
+    "en": {"title": "Photos", "previous": "Previous photo", "next": "Next photo", "expand": "Full screen", "close": "Close"},
+    "lt": {"title": "Nuotraukos", "previous": "Ankstesnė nuotrauka", "next": "Kita nuotrauka", "expand": "Visas ekranas", "close": "Uždaryti"},
+}
+
 
 def normalize_language(language):
     available_codes = [code for code, label in AVAILABLE_LANGUAGES]
@@ -76,18 +82,15 @@ def make_language_links_for_article(article, current_language):
     for code, label in AVAILABLE_LANGUAGES:
         translation = translations.get(code)
 
-        if translation:
-            url = reverse("article_detail", args=[code, translation.slug])
-        else:
-            url = reverse("home", args=[code])
+        if not translation:
+            continue
 
         links.append(
             {
                 "code": code,
                 "label": label,
-                "url": url,
+                "url": reverse("article_detail", args=[code, translation.slug]),
                 "is_current": code == current_language,
-                "has_translation": bool(translation),
             }
         )
 
@@ -229,7 +232,7 @@ def article_detail(request, language, slug):
         "language_links": language_links,
         "seo_alternates": [
             {"code": item["code"], "url": urljoin(canonical_url, item["url"])}
-            for item in language_links if item["has_translation"]
+            for item in language_links
         ],
         "navigation_categories": get_navigation_categories(language),
         "ui": ui,
@@ -238,6 +241,7 @@ def article_detail(request, language, slug):
         "translation": translation,
         "category_translation": category_translation,
         "gallery_images": gallery_images,
+        "gallery_labels": GALLERY_LABELS[language],
         "related_articles": related_articles,
         "rendered_article": rendered_article,
         "article_preview": {

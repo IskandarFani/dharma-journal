@@ -4,18 +4,29 @@ import re
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
+from uuid import uuid4
 
 from django.conf import settings
-from django.core.files.base import ContentFile
 from django.core.management.base import BaseCommand, CommandError
-from django.db import transaction
+from django.db import close_old_connections, transaction
 from django.utils import timezone
 from django.utils.text import slugify
 
-from articles.models import Article, ArticleImage, ArticleTranslation, Author, Category
+from articles.models import Article, ArticleTranslation, Author, Category
+from editorial_bot.models import PublicationReceipt
+from editorial_bot.photos import (
+    MAX_PHOTOS,
+    PhotoDownloadError,
+    current_photos,
+    prepare_photos,
+    save_gallery,
+    saved_photos,
+    track_photo_writes,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -104,11 +115,17 @@ class TelegramClient:
 
         return result["result"]
 
-    def get_updates(self, offset=None):
-        payload = {"timeout": 25, "allowed_updates": ["message"]}
+    def get_updates(self, offset=None, wait=25):
+        payload = {"timeout": wait, "allowed_updates": ["message"]}
         if offset is not None:
             payload["offset"] = offset
-        return self.call("getUpdates", payload, timeout=35)
+        return self.call("getUpdates", payload, timeout=wait + 10)
+
+    def get_ready_updates(self, offset):
+        payload = {"timeout": 0, "allowed_updates": ["message"]}
+        if offset is not None:
+            payload["offset"] = offset
+        return self.call("getUpdates", payload, timeout=5)
 
     def send_message(self, chat_id, text):
         for chunk in split_message(text):
@@ -125,10 +142,16 @@ class TelegramClient:
     def get_file(self, file_id):
         return self.call("getFile", {"file_id": file_id}, timeout=10)
 
+    def send_photo(self, chat_id, photo, caption):
+        return self.call("sendPhoto", {"chat_id": chat_id, "photo": photo, "caption": caption}, timeout=8)
+
     def download_file(self, file_path):
         url = TELEGRAM_FILE_API.format(token=self.token, file_path=file_path)
-        with urllib.request.urlopen(url, timeout=60) as response:
-            return response.read()
+        with urllib.request.urlopen(url, timeout=15) as response:
+            content = response.read(20 * 1024 * 1024 + 1)
+        if len(content) > 20 * 1024 * 1024:
+            raise ValueError("Telegram photo is too large")
+        return content
 
 
 def split_message(text):
@@ -248,6 +271,22 @@ def get_editorial_author():
     return Author.objects.get_or_create(slug="editorial", defaults={"name": "Editorial"})[0]
 
 
+def resolve_author(data):
+    if "author_name" not in data:
+        return get_editorial_author()
+    name = data["author_name"]
+    existing = Author.objects.filter(name__iregex=f"^{re.escape(name)}$").first()
+    if existing:
+        return existing
+    base = slugify(transliterate(name), allow_unicode=True)[:200].strip("-") or "author"
+    slug = base
+    index = 2
+    while Author.objects.filter(slug=slug).exists():
+        slug = f"{base}-{index}"
+        index += 1
+    return Author.objects.create(name=name, slug=slug)
+
+
 def get_categories():
     return Category.objects.filter(is_active=True).prefetch_related("translations").order_by("order", "id")
 
@@ -331,29 +370,64 @@ class EditorBot:
         self.client = client
         self.allowed_user_ids = set(allowed_user_ids)
         self.sessions = self.load_sessions()
+        self.uploads = None
+        self.pending_writes = {}
 
     def run(self):
-        offset = self.drop_stale_updates()
+        self.uploads = ThreadPoolExecutor(max_workers=2, thread_name_prefix="sanghaya-photo")
+        offset = None
         while True:
             try:
-                updates = self.client.get_updates(offset=offset)
-                for update in updates:
-                    offset = update["update_id"] + 1
-                    started_at = time.monotonic()
-                    try:
-                        self.handle_update(update)
-                    except Exception:
-                        logger.exception("Failed to handle Telegram update")
-                        chat_id = update.get("message", {}).get("chat", {}).get("id")
-                        if chat_id:
-                            self.client.send_message(chat_id, "Я запутался в этом сообщении. Напишите «отмена» и начнём заново.")
-                    finally:
-                        elapsed = time.monotonic() - started_at
-                        if elapsed > 2:
-                            logger.warning("Slow Telegram update handling: %.2fs", elapsed)
+                self.finish_uploads()
+                updates = self.client.get_updates(offset=offset, wait=1 if self.pending_writes else 25)
+                if updates and updates[-1].get("message", {}).get("media_group_id"):
+                    # Album items can arrive in separate polling responses.
+                    album = updates[-1]["message"]["media_group_id"]
+                    for _ in range(3):
+                        time.sleep(0.35)
+                        try:
+                            new_batch = self.client.get_ready_updates(offset)
+                        except (urllib.error.URLError, TimeoutError, RuntimeError):
+                            break
+                        more = [item for item in new_batch if item["update_id"] > updates[-1]["update_id"]]
+                        if not more:
+                            break
+                        updates.extend(more)
+                        if more[-1].get("message", {}).get("media_group_id") != album:
+                            break
+                offset = self.handle_batch(updates, offset)
             except (urllib.error.URLError, TimeoutError, RuntimeError) as exc:
-                logger.warning("Telegram polling error: %s", exc)
+                logger.warning("Telegram polling error: %s", type(exc).__name__)
                 time.sleep(3)
+
+    def handle_batch(self, updates, offset=None):
+        index = 0
+        while index < len(updates):
+            update = updates[index]
+            index += 1
+            message = update.get("message", {})
+            group = message.get("media_group_id")
+            group_updates = [update]
+            if group:
+                while index < len(updates):
+                    other = updates[index].get("message", {})
+                    if (other.get("media_group_id") != group or other.get("chat") != message.get("chat")
+                            or other.get("from") != message.get("from")):
+                        break
+                    group_updates.append(updates[index])
+                    index += 1
+            offset = group_updates[-1]["update_id"] + 1
+            try:
+                self.handle_update(update, album_messages=[item["message"] for item in group_updates] if group else None)
+            except Exception as exc:
+                logger.error("Telegram update failed: %s", type(exc).__name__)
+                chat_id = message.get("chat", {}).get("id")
+                if chat_id and message.get("chat", {}).get("type") == "private" and self.is_allowed(message.get("from", {}).get("id")):
+                    try:
+                        self.client.send_message(chat_id, "Не удалось выполнить действие. Текущие правки можно посмотреть командой «предпросмотр».")
+                    except (urllib.error.URLError, TimeoutError, RuntimeError):
+                        logger.warning("Could not send Telegram error message")
+        return offset
 
     def session_path(self):
         return Path(settings.BASE_DIR) / SESSION_FILE
@@ -390,18 +464,10 @@ class EditorBot:
         self.sessions[user_id] = Session()
         self.save_sessions()
 
-    def drop_stale_updates(self):
-        try:
-            updates = self.client.call("getUpdates", {"offset": -1, "timeout": 0, "allowed_updates": ["message"]}, timeout=5)
-        except Exception:
-            logger.exception("Could not drop stale Telegram updates")
-            return None
-        return updates[-1]["update_id"] + 1 if updates else None
-
     def is_allowed(self, user_id):
         return user_id in self.allowed_user_ids
 
-    def handle_update(self, update):
+    def handle_update(self, update, album_messages=None):
         message = update.get("message")
         if not message:
             return
@@ -414,6 +480,10 @@ class EditorBot:
             self.client.send_message(chat_id, "Доступ закрыт.")
             return
 
+        if user_id in getattr(self, "pending_writes", {}):
+            self.client.send_message(chat_id, "Сохранение ещё идёт. Сообщу, когда оно закончится.")
+            return
+
         text = message.get("text", "").strip()
         if text.startswith("/start") or normalize(text) in {"помощь", "help", "/help"}:
             self.client.send_message(chat_id, self.help_text())
@@ -424,9 +494,12 @@ class EditorBot:
             self.client.send_message(chat_id, "Текущий диалог закрыт. Можно открыть сохранённую статью или начать новую.")
             return
 
-        photos = message.get("photo", [])
+        photos = [
+            sizes[-1] for item in (album_messages or [message])
+            if (sizes := item.get("photo"))
+        ]
         if photos:
-            self.handle_photo(user_id, chat_id, photos[-1]["file_id"])
+            self.handle_photos(user_id, chat_id, photos)
             return
 
         self.handle_text(user_id, chat_id, text)
@@ -442,6 +515,7 @@ class EditorBot:
             "«Сохрани черновик»\n"
             "«Опубликуй»\n\n"
             "Чтобы продолжить работу: «черновики», затем «открой 12» или «открой черновик про Суми-э».\n"
+            "Можно прислать альбом и написать «автор: …», «поставь второе фото на обложку» или «убери третье фото».\n"
             "Опубликованную статью можно открыть по ссылке или заголовку. «Отмена» закрывает текущий диалог."
         )
 
@@ -455,6 +529,22 @@ class EditorBot:
 
         if lowered in {"последние", "последние статьи", "latest"}:
             self.list_articles(chat_id, Article.objects.all(), "Последние статьи")
+            return
+
+        if lowered in {"повтори загрузку", "повтори сохранение", "попробуй снова"}:
+            if "retry_status" not in session.data:
+                self.client.send_message(chat_id, "Нет незавершённой загрузки.")
+            elif session.mode == "edit_article":
+                self.save_article_edit(user_id, chat_id, session, session.data["retry_status"])
+            else:
+                self.create_article(user_id, chat_id, session.data["retry_status"])
+            return
+
+        if session.mode in {"draft", "confirm_publish", "edit_article"} and self.handle_media_text(user_id, chat_id, session, text):
+            return
+
+        if lowered in {"предпросмотр", "покажи как выглядит"} and session.mode in {"draft", "confirm_publish"}:
+            self.show_preview(user_id, chat_id)
             return
 
         if session.mode in {"choose_article", "edit_article", "confirm_unpublish"}:
@@ -486,6 +576,7 @@ class EditorBot:
             else:
                 session.mode = "draft"
                 session.waiting_for = "body_more"
+                session.data.pop("reviewed", None)
                 existing = session.data.get("body", "")
                 session.data["body"] = f"{existing}\n\n{text}".strip() if existing else text
                 self.set_session(user_id, session)
@@ -529,13 +620,16 @@ class EditorBot:
             return
 
         self.absorb_text(session, text)
+        session.data.pop("reviewed", None)
         self.set_session(user_id, session)
         self.ask_next(user_id, chat_id)
 
     def absorb_text(self, session, text):
         fields = extract_labeled_fields(text)
 
-        language = fields.get("language") or parse_language(text)
+        language = parse_language(fields["language"]) if "language" in fields else ""
+        if not language and not session.waiting_for and len(text) < 50:
+            language = parse_language(text) if normalize(text) in {"ru", "en", "lt", "русский", "английский", "литовский"} else ""
         if language:
             session.data["language"] = language
 
@@ -584,21 +678,121 @@ class EditorBot:
         if len(text) > 500 and "body" not in session.data:
             session.data["body"] = text.strip()
 
-    def handle_photo(self, user_id, chat_id, file_id):
+    def handle_photos(self, user_id, chat_id, uploaded):
         session = self.session(user_id)
-        if session.mode in {"choose_article", "edit_article", "confirm_unpublish"}:
-            self.client.send_message(chat_id, "В этом диалоге можно править текст и рубрику. Существующие фотографии сохранятся.")
+        if session.mode in {"choose_article", "confirm_unpublish"}:
+            self.client.send_message(chat_id, "Сначала завершите текущий выбор. После этого можно добавить фотографии.")
             return
-        if session.mode == "confirm_publish":
-            session.mode = "draft"
-        if session.mode != "draft":
+        if session.mode not in {"draft", "confirm_publish", "edit_article"}:
             session = Session(mode="draft", data={"language": "ru"})
-        photo_file_ids = session.data.setdefault("photo_file_ids", [])
-        photo_file_ids.append(file_id)
-        session.data["photo_file_id"] = photo_file_ids[0]
+        self.load_edit_media(session)
+        photos = current_photos(session.data)
+        known_ids = {photo.get("unique_id") or photo.get("file_id") for photo in photos}
+        added = 0
+        for item in uploaded:
+            if len(photos) >= MAX_PHOTOS:
+                break
+            unique_id = item.get("file_unique_id") or item["file_id"]
+            if unique_id in known_ids or item["file_id"] in known_ids:
+                continue
+            photos.append({"file_id": item["file_id"], "unique_id": unique_id})
+            known_ids.add(unique_id)
+            added += 1
+        if added:
+            session.data["photos_changed"] = True
+            session.data.pop("reviewed", None)
         self.set_session(user_id, session)
-        self.client.send_message(chat_id, f"Фото приняла. В статье сейчас фото: {len(photo_file_ids)}.")
-        self.ask_next(user_id, chat_id)
+        message = f"Приняла фото: {added}. Всего в статье: {len(photos)}."
+        if len(photos) == MAX_PHOTOS:
+            message += f" Лимит: {MAX_PHOTOS} фото."
+        self.client.send_message(chat_id, message)
+        if session.mode == "draft" and self.missing_fields(session):
+            self.ask_next(user_id, chat_id)
+
+    def load_edit_media(self, session):
+        if session.mode != "edit_article" or "photos" in session.data:
+            return
+        item = ArticleTranslation.objects.select_related("article__author").filter(pk=session.data["translation_id"]).first()
+        if item:
+            session.data["photos"], session.data["cover_index"] = saved_photos(item.article)
+            session.data["author_display"] = item.article.author.name if item.article.author else "Редакция"
+
+    def handle_media_text(self, user_id, chat_id, session, text):
+        author = re.fullmatch(r"(?:автор|author)\s*:\s*(.+)", text, re.IGNORECASE)
+        if author:
+            name = " ".join(author[1].split())
+            if len(name) > 200:
+                self.client.send_message(chat_id, "Имя автора должно быть не длиннее 200 символов.")
+                return True
+            session.data["author_name"] = name
+            session.data.pop("reviewed", None)
+            self.set_session(user_id, session)
+            self.client.send_message(chat_id, f"Автор: {name}. Имя сохранится вместе со статьёй.")
+            return True
+
+        lowered = normalize(text)
+        show_photo = re.fullmatch(r"покажи фото ([0-9]{1,2})", lowered)
+        if show_photo or lowered in {"покажи фото", "фотографии", "фото"}:
+            self.load_edit_media(session)
+            photos = current_photos(session.data)
+            index = int(show_photo[1]) - 1 if show_photo else session.data.get("cover_index", 0)
+            if photos and 0 <= index < len(photos):
+                self.send_overview(chat_id, session, f"Фото №{index + 1}. {self.photo_summary(session.data)}", index=index)
+            else:
+                self.client.send_message(chat_id, "Такого номера нет." if photos else "В статье пока нет фотографий.")
+            return True
+        cover = re.fullmatch(r"(?:поставь\s+)?(?:(\w+)\s+фото\s+на\s+обложку|обложка\s+(\w+))", lowered)
+        remove = re.fullmatch(r"(?:убери|удали)\s+(?:(\w+)\s+фото|фото\s+(\w+))", lowered)
+        match = cover or remove
+        if not match:
+            return False
+
+        self.load_edit_media(session)
+        raw = match[1] or match[2]
+        numbers = {"первое": 1, "второе": 2, "третье": 3, "четвертое": 4, "пятое": 5,
+                   "шестое": 6, "седьмое": 7, "восьмое": 8, "девятое": 9, "десятое": 10}
+        number = int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 2 else numbers.get(raw, 0)
+        photos = current_photos(session.data)
+        if not 1 <= number <= len(photos):
+            self.client.send_message(chat_id, "Такого номера нет. Напишите «покажи фото» или укажите номер цифрой.")
+            return True
+
+        index = number - 1
+        selected = session.data.get("cover_index", 0)
+        if cover:
+            selected = index
+        else:
+            photos.pop(index)
+            if selected == index:
+                selected = 0
+            elif selected > index:
+                selected -= 1
+        session.data.update(cover_index=selected, photos_changed=True)
+        session.data.pop("reviewed", None)
+        self.set_session(user_id, session)
+        self.send_overview(chat_id, session, self.photo_summary(session.data))
+        return True
+
+    def photo_summary(self, data):
+        count = len(current_photos(data))
+        selected = data.get("cover_index", 0) + 1
+        return f"Фото: {count}. Обложка: фото №{selected}." if count else "Фото: нет."
+
+    def send_overview(self, chat_id, session, summary, *, index=None):
+        data = session.data
+        photos = current_photos(data)
+        if photos:
+            photo = photos[data.get("cover_index", 0) if index is None else index]
+            reference = photo.get("file_id") or "https://sanghaya.art/media/" + quote(photo["path"])
+            fits_caption = len(summary.encode("utf-16-le")) // 2 <= 1024
+            try:
+                self.client.send_photo(chat_id, reference, summary if fits_caption else "")
+            except (urllib.error.URLError, TimeoutError, RuntimeError):
+                logger.warning("Could not send photo preview")
+            else:
+                if fits_caption:
+                    return
+        self.client.send_message(chat_id, summary)
 
     def open_article(self, user_id, chat_id, reference):
         kind, _, remainder = reference.partition(" ")
@@ -650,21 +844,24 @@ class EditorBot:
             updated_at=article.updated_at.isoformat(), status=article.status,
         )
         session = Session(mode="edit_article", data=data)
+        self.load_edit_media(session)
         self.set_session(user_id, session)
-        self.client.send_message(chat_id, self.edit_summary(session, item.language))
+        self.send_overview(chat_id, session, self.edit_summary(session, item.language))
 
     def edit_summary(self, session, language):
         data = session.data
         status = "опубликована" if data["status"] == Article.Status.PUBLISHED else "черновик"
         category = Category.objects.filter(pk=data["category_id"]).first()
-        excerpt = data["body"][:650].strip()
-        if len(data["body"]) > 650:
+        excerpt = data["body"][:180].strip()
+        if len(data["body"]) > 180:
             excerpt += "…"
         action = "«сохрани правки»" if data["status"] == Article.Status.PUBLISHED else "«сохрани черновик» или «опубликуй»"
         return (
             f"{data['title']} [{language.upper()}] · {status}\n"
+            f"Автор: {data.get('author_name') or data.get('author_display', 'Редакция')}\n"
             f"Рубрика: {category_title(category) if category else 'не указана'}\n"
-            f"Анонс: {data['excerpt'] or 'нет'}\n\n{excerpt}\n\n"
+            f"{self.photo_summary(data)}\n"
+            f"Анонс: {(data['excerpt'] or 'нет')[:130]}\n\n{excerpt}\n\n"
             "Напишите «исправь заголовок», «исправь текст» или «рубрика: …». "
             f"Чтобы применить изменения: {action}. Чтобы увидеть полный текст: «покажи текст»."
         )
@@ -715,7 +912,9 @@ class EditorBot:
         if lowered in {"покажи как выглядит", "предпросмотр", "готово", "посмотри"}:
             language = ArticleTranslation.objects.filter(pk=data["translation_id"]).values_list("language", flat=True).first()
             if language:
-                self.client.send_message(chat_id, self.edit_summary(session, language))
+                data["reviewed"] = True
+                self.set_session(user_id, session)
+                self.send_overview(chat_id, session, self.edit_summary(session, language))
             else:
                 self.reset_session(user_id)
                 self.client.send_message(chat_id, "Эта версия больше недоступна.")
@@ -765,6 +964,7 @@ class EditorBot:
                     return
 
         if changes:
+            data.pop("reviewed", None)
             data.update(changes)
             session.waiting_for = ""
             self.set_session(user_id, session)
@@ -777,39 +977,122 @@ class EditorBot:
         if not status_only and (not data["title"].strip() or not data["body"].strip()):
             self.client.send_message(chat_id, "Перед сохранением нужны заголовок и текст.")
             return
-        with transaction.atomic():
-            item = ArticleTranslation.objects.select_related("article").filter(pk=data["translation_id"]).first()
-            saved = False
+        self.load_edit_media(session)
+        if not status_only and not data.get("reviewed") and (data.get("photos_changed") or data.get("author_name")):
+            item = ArticleTranslation.objects.filter(pk=data["translation_id"]).first()
             if item:
-                article = item.article
-                fields = {"status": status, "updated_at": timezone.now()}
-                if status == Article.Status.PUBLISHED and article.published_at is None:
-                    fields["published_at"] = fields["updated_at"]
-                if not status_only:
-                    fields["category_id"] = data["category_id"]
-                saved = Article.objects.filter(pk=article.pk, updated_at=data["updated_at"]).update(**fields)
-                if saved and not status_only:
-                    for field in EDIT_FIELDS:
-                        setattr(item, field, data[field])
-                    item.seo_title = item.title
-                    item.seo_description = item.excerpt
-                    item.save(update_fields=[*EDIT_FIELDS, "seo_title", "seo_description"])
-        if not saved:
+                data["reviewed"] = True
+                self.set_session(user_id, session)
+                self.send_overview(chat_id, session, self.edit_summary(session, item.language))
+                return
+        self.start_write(user_id, chat_id, session, status, status_only=status_only)
+
+    def start_write(self, user_id, chat_id, session, status, *, status_only=False):
+        data = session.data
+        editing = session.mode in {"edit_article", "confirm_unpublish"}
+        photos = current_photos(data) if not status_only and (not editing or data.get("photos_changed")) else None
+        if not status_only:
+            data["retry_status"] = status
+        if not editing:
+            data.setdefault("submission_id", uuid4().hex)
+        self.set_session(user_id, session)
+        if photos and any("file_id" in photo for photo in photos):
+            try:
+                self.client.send_message(chat_id, "Начинаю загружать фотографии. Сообщу, когда статья сохранится.")
+            except (urllib.error.URLError, TimeoutError, RuntimeError):
+                logger.warning("Could not send upload acknowledgement")
+            if getattr(self, "uploads", None):
+                future = self.uploads.submit(self.write_in_worker, data, status, photos, editing)
+                self.pending_writes[user_id] = (future, chat_id, session, status)
+                return
+        self.complete_write(user_id, chat_id, session, status, status_only, lambda: self.persist_article(data, status, photos, editing, status_only))
+
+    def write_in_worker(self, data, status, photos, editing):
+        close_old_connections()
+        try:
+            return self.persist_article(data, status, photos, editing, False)
+        finally:
+            close_old_connections()
+
+    def finish_uploads(self):
+        for user_id, (future, chat_id, session, status) in list(self.pending_writes.items()):
+            if future.done():
+                del self.pending_writes[user_id]
+                try:
+                    self.complete_write(user_id, chat_id, session, status, False, future.result)
+                except (urllib.error.URLError, TimeoutError, RuntimeError):
+                    logger.warning("Could not send upload result")
+
+    def persist_article(self, data, status, photos, editing, status_only):
+        if not editing:
+            previous = PublicationReceipt.objects.select_related("translation__article").filter(pk=data["submission_id"]).first()
+            if previous:
+                return previous.translation, previous.translation.article.updated_at
+        with prepare_photos(self.client, photos or []) as prepared, track_photo_writes() as saved_files, transaction.atomic():
+            if not editing:
+                item, updated_at = self.persist_new_article(data, status, photos, prepared, saved_files)
+                PublicationReceipt.objects.create(pk=data["submission_id"], translation=item)
+                return item, updated_at
+
+            item = ArticleTranslation.objects.select_related("article").filter(pk=data["translation_id"]).first()
+            if item is None:
+                return None
+            article = item.article
+            fields = {"status": status, "updated_at": timezone.now()}
+            if status == Article.Status.PUBLISHED and article.published_at is None:
+                fields["published_at"] = fields["updated_at"]
+            if not status_only:
+                fields["category_id"] = data["category_id"]
+            if not Article.objects.filter(pk=article.pk, updated_at=data["updated_at"]).update(**fields):
+                return None
+            if not status_only:
+                if "author_name" in data:
+                    Article.objects.filter(pk=article.pk).update(author=resolve_author(data))
+                if photos is not None:
+                    save_gallery(article, photos, data.get("cover_index", 0), item.slug, prepared, saved_files)
+                for field in EDIT_FIELDS:
+                    setattr(item, field, data[field])
+                item.seo_title = item.title
+                item.seo_description = item.excerpt
+                item.save(update_fields=[*EDIT_FIELDS, "seo_title", "seo_description"])
+            return item, fields["updated_at"]
+
+    def complete_write(self, user_id, chat_id, session, status, status_only, write):
+        data = session.data
+        try:
+            result = write()
+        except PhotoDownloadError as exc:
+            self.client.send_message(chat_id, f"Не удалось загрузить фото №{exc.index}. Текст и выбор фото сохранены. Напишите «повтори загрузку» или уберите это фото и сохраните статью.")
+            return
+        except Exception as exc:
+            logger.error("Article save failed: %s", type(exc).__name__)
+            if status_only:
+                session.mode = "edit_article"
+                self.set_session(user_id, session)
+                self.client.send_message(chat_id, "Не удалось снять статью с публикации. Напишите «сними с публикации», чтобы повторить.")
+            else:
+                self.client.send_message(chat_id, "Не удалось сохранить статью. Правки остались в диалоге. Напишите «повтори сохранение».")
+            return
+        if result is None:
+            data.pop("retry_status", None)
             session.mode = "edit_article"
             self.set_session(user_id, session)
             self.client.send_message(chat_id, "Статья изменилась, пока вы её редактировали. Можно забрать свой текст командой «покажи текст», затем написать «отмена» и снова открыть статью.")
             return
 
+        item, updated_at = result
+        data.pop("retry_status", None)
         if status_only:
             data["status"] = status
-            data["updated_at"] = fields["updated_at"].isoformat()
+            data["updated_at"] = updated_at.isoformat()
             session.mode = "edit_article"
             self.set_session(user_id, session)
             self.client.send_message(chat_id, f"«{item.title}» снята с сайта. Её можно снова опубликовать из черновиков.")
             return
 
-        if status == Article.Status.PUBLISHED:
-            message = f"Правки сохранены.\n{article_url(item)}" if data["status"] == status else f"«{item.title}» опубликована.\n{article_url(item)}"
+        final_status = status if "translation_id" in data else item.article.status
+        if final_status == Article.Status.PUBLISHED:
+            message = f"Правки сохранены.\n{article_url(item)}" if data.get("status") == status else f"«{item.title}» опубликована.\n{article_url(item)}"
         else:
             message = f"Черновик «{item.title}» сохранён. Чтобы продолжить, напишите «открой {item.article_id}»."
         self.reset_session(user_id)
@@ -854,8 +1137,9 @@ class EditorBot:
             return
         session.mode = "confirm_publish"
         session.waiting_for = ""
+        session.data["reviewed"] = True
         self.set_session(user_id, session)
-        self.client.send_message(chat_id, self.preview_text(session))
+        self.send_overview(chat_id, session, self.preview_text(session))
 
     def confirm_or_ask_next(self, user_id, chat_id, want_publish):
         session = self.session(user_id)
@@ -877,16 +1161,15 @@ class EditorBot:
     def preview_text(self, session):
         data = session.data
         category = Category.objects.get(pk=data["category_id"])
-        photo_file_ids = data.get("photo_file_ids") or ([data["photo_file_id"]] if data.get("photo_file_id") else [])
-        photo = str(len(photo_file_ids)) if photo_file_ids else "нет"
-        excerpt = data.get("excerpt") or "нет"
+        excerpt = (data.get("excerpt") or "нет")[:130]
         return (
             "Черновик готов.\n\n"
             f"Язык: {LANGUAGE_LABELS.get(data.get('language', 'ru'))}\n"
             f"Рубрика: {category_title(category)}\n"
             f"Заголовок: {data['title']}\n"
+            f"Автор: {data.get('author_name') or 'Редакция'}\n"
             f"Анонс: {excerpt}\n"
-            f"Фото: {photo}\n"
+            f"{self.photo_summary(data)}\n"
             f"Текст: {len(data['body'])} символов\n\n"
             "Напишите «опубликовать» или «сохранить черновик»."
         )
@@ -935,10 +1218,17 @@ class EditorBot:
                         return category
         return None
 
-    @transaction.atomic
     def create_article(self, user_id, chat_id, status):
         session = self.session(user_id)
-        data = session.data
+        if self.missing_fields(session):
+            self.ask_next(user_id, chat_id)
+            return
+        if not session.data.get("reviewed") and (current_photos(session.data) or session.data.get("author_name")):
+            self.show_preview(user_id, chat_id)
+            return
+        self.start_write(user_id, chat_id, session, status)
+
+    def persist_new_article(self, data, status, photos, prepared, saved_files):
         category = Category.objects.get(pk=data["category_id"])
         language = data.get("language", "ru")
         excerpt = data.get("excerpt", "")
@@ -947,7 +1237,7 @@ class EditorBot:
 
         article = Article.objects.create(
             category=category,
-            author=get_editorial_author(),
+            author=resolve_author(data),
             status=status,
             published_at=timezone.now() if status == Article.Status.PUBLISHED else None,
         )
@@ -963,32 +1253,9 @@ class EditorBot:
             seo_description=excerpt,
         )
 
-        photo_file_ids = data.get("photo_file_ids") or ([data["photo_file_id"]] if data.get("photo_file_id") else [])
-        if photo_file_ids:
-            self.attach_photos(article, photo_file_ids, translation.slug)
-            article.save(update_fields=["cover_image", "updated_at"])
-
-        self.reset_session(user_id)
-        label = "опубликована" if status == Article.Status.PUBLISHED else "сохранена как черновик"
-        self.client.send_message(chat_id, f"Готово, статья {label}.\n\n{translation.title}\n{article_url(translation)}")
-
-    def attach_photos(self, article, file_ids, slug):
-        for index, file_id in enumerate(file_ids, start=1):
-            image_name, content = self.download_photo(file_id, slug, index)
-            if index == 1:
-                article.cover_image.save(image_name, ContentFile(content), save=False)
-            ArticleImage.objects.create(
-                article=article,
-                image=ContentFile(content, name=image_name),
-                order=index,
-            )
-
-    def download_photo(self, file_id, slug, index):
-        file_data = self.client.get_file(file_id)
-        file_path = file_data["file_path"]
-        extension = Path(file_path).suffix or ".jpg"
-        content = self.client.download_file(file_path)
-        return f"{slug}-{index}{extension}", content
+        if photos:
+            save_gallery(article, photos, data.get("cover_index", 0), translation.slug, prepared, saved_files)
+        return translation, article.updated_at
 
     def list_articles(self, chat_id, queryset, title):
         articles = queryset.prefetch_related("translations").order_by("-published_at", "-created_at")[:10]
